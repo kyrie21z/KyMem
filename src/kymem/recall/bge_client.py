@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 from pathlib import Path
-import shutil
 import socket
 import stat
-import subprocess
 import time
 from typing import Any
 
@@ -162,6 +159,8 @@ def _nvm_version_key(path: Path) -> tuple[int, ...]:
 
 def find_node_bin(configured_bin: Path | None = None) -> Path | None:
     """Locate a usable Node.js binary: explicit config -> PATH -> newest nvm version."""
+    import shutil
+
     if configured_bin is not None:
         if configured_bin.is_file() and os.access(configured_bin, os.X_OK):
             return configured_bin
@@ -213,6 +212,9 @@ def build_daemon_env(config: KyMemConfig) -> dict[str, str]:
 
 def ensure_bge_daemon(config: KyMemConfig, *, deadline_s: float) -> bool:
     """Lazily start the BGE recall daemon under an exclusive non-blocking start lock."""
+    import fcntl
+    import subprocess
+
     sock_path = config.recall_socket
     try:
         st = os.lstat(sock_path)
@@ -251,15 +253,12 @@ def ensure_bge_daemon(config: KyMemConfig, *, deadline_s: float) -> bool:
         if acquired and not probe_unix_socket(sock_path, timeout_s=0.05):
             try:
                 subprocess.Popen(
-                    [
-                        "sh",
-                        "-c",
-                        '"$1" "$2" </dev/null >/dev/null 2>&1 &',
-                        "sh",
-                        str(node_bin),
-                        str(daemon_script),
-                    ],
+                    [str(node_bin), str(daemon_script)],
                     env=build_daemon_env(config),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
                     close_fds=True,
                 )
             except OSError as exc:

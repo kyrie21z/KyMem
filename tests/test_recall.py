@@ -825,3 +825,31 @@ def test_daemon_default_index_path_aligns_with_config(tmp_path: Path) -> None:
     assert proc.returncode == 0, f"daemon --build-cache failed: {proc.stderr}"
     cfg = load_config(env=env, home_dir=tmp_path / "fake-home")
     assert cfg.recall_index.is_file()
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="AF_UNIX required")
+def test_search_falls_back_to_lexical_when_bge_returns_empty_hits(tmp_path: Path) -> None:
+    _, ws = _make_workspace(tmp_path)
+    srv = _MockBgeServer(lambda _req: {"ok": True, "degraded": False, "hits": []})
+    try:
+        cfg_file = tmp_path / "empty_bge.toml"
+        cfg_file.write_text(
+            "\n".join(
+                [
+                    "[paths]",
+                    f'home = "{(tmp_path / "d").as_posix()}"',
+                    f'workspace = "{ws.as_posix()}"',
+                    "",
+                    "[recall]",
+                    "enabled = true",
+                    f'socket = "{srv.sock_path.as_posix()}"',
+                ]
+            ),
+            encoding="utf-8",
+        )
+        cfg = load_config(cfg_file, env={}, home_dir=tmp_path / "h")
+        resp = RecallEngine(cfg).search("proxy", allow_spawn=False)
+        assert resp.backend == "bge+lexical"
+        assert any(h.entry_id == "L-20260102-proxy-relay" for h in resp.hits)
+    finally:
+        srv.close()
