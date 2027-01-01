@@ -323,11 +323,11 @@ def test_engine_search_decay_archive_filter_and_telemetry(tmp_path: Path) -> Non
     resp = engine.search("proxy gateway port 10820", top_k=5, lexical_only=True)
     hit_ids = [h.entry_id for h in resp.hits]
     assert "L-20260101-active" in hit_ids
+    assert "L-20260102-stale" in hit_ids
     assert "L-20260103-archived" not in hit_ids
     assert "L-20260104-superseded" not in hit_ids
     assert "L-20260106-retired" not in hit_ids
-    if "L-20260102-stale" in hit_ids:
-        assert hit_ids.index("L-20260101-active") < hit_ids.index("L-20260102-stale")
+    assert hit_ids.index("L-20260101-active") < hit_ids.index("L-20260102-stale")
 
     # Even exact ID lookup blocks archived entries unless --include-archived is passed.
     exact_blocked = engine.search("L-20260103-archived L-20260106-retired", top_k=5, lexical_only=True)
@@ -385,7 +385,10 @@ def test_bge_vector_archived_entry_is_filtered_by_default(tmp_path: Path) -> Non
         patch("kymem.recall.bge_client.finish_bge_query", return_value=fake_bge),
     ):
         resp = engine.search("proxy gateway", top_k=4, lexical_only=False, allow_spawn=False)
-        assert [h.entry_id for h in resp.hits] == ["L-20260101-active"]
+        hit_ids = [h.entry_id for h in resp.hits]
+        assert "L-20260103-archived" not in hit_ids
+        assert hit_ids[0] == "L-20260101-active"
+        assert "L-20260102-stale" in hit_ids
 
 
 def test_pre_invocation_records_lifecycle_telemetry(tmp_path: Path) -> None:
@@ -482,3 +485,114 @@ def test_session_pruning_preserves_lifecycle_store_and_corpus_cache(tmp_path: Pa
     save_session_state(state_dir, "sess_latest", {"recall_turn": 1})
     assert lifecycle_file.is_file()
     assert corpus_cache.is_file()
+
+
+def test_default_min_score_preserves_single_channel_stale_and_include_archived_keyword(
+    tmp_path: Path,
+) -> None:
+    _ws, cfg_path = _write_lifecycle_workspace(tmp_path)
+    cfg = load_config(cfg_path)
+    engine = RecallEngine(cfg)
+
+    # Single-channel BM25 on auto-stale L-20260105-unused must survive default min_score=0.012
+    # and carry the stale status + decayed score.
+    stale_resp = engine.search("docker container storage quota", top_k=5, lexical_only=True)
+    assert [h.entry_id for h in stale_resp.hits] == ["L-20260105-unused"]
+    assert stale_resp.hits[0].status == "stale"
+    assert "|stale" in stale_resp.hits[0].tag
+
+    # Keyword search with include_archived=True must return archived/retired entries too.
+    arch_resp = engine.search(
+        "Retired proxy gateway checklist",
+        top_k=5,
+        lexical_only=True,
+        include_archived=True,
+    )
+    arch_ids = [h.entry_id for h in arch_resp.hits]
+    assert "L-20260106-retired" in arch_ids
+    retired_hit = next(h for h in arch_resp.hits if h.entry_id == "L-20260106-retired")
+    assert retired_hit.status == "archived"
+    assert "|archived" in retired_hit.tag
+
+
+def test_frontmatter_updated_at_and_unindexed_exact_id_override_telemetry(
+    tmp_path: Path,
+) -> None:
+    now = datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc)
+    refreshed_doc = CorpusDocument(
+        entry_id="L-20260110-refreshed",
+        kind="lesson",
+        key="lesson:L-20260110-refreshed",
+        section="Core",
+        title="Freshly edited doc",
+        tags=(),
+        target=tmp_path / "L-20260110-refreshed.md",
+        fm_updated_at="2026-12-30",
+    )
+    old_hit = LifecycleRecord(
+        key="lesson:L-20260110-refreshed",
+        entry_id="L-20260110-refreshed",
+        kind="lesson",
+        hits=1,
+        first_seen_at="2026-09-01T00:00:00Z",
+        last_hit_at="2026-09-01T00:00:00Z",
+        consecutive_unused_days=121,
+        status="stale",
+    )
+    view = resolve_entry_lifecycle(refreshed_doc, old_hit, stale_after_days=45, now=now)
+    assert view.status == "active"
+    assert view.consecutive_unused_days == 1
+
+    # Unindexed exact-ID file with frontmatter status: active overrides telemetry archived.
+    ws, cfg_path = _write_lifecycle_workspace(tmp_path)
+    unindexed = ws / "lessons" / "L-20260201-unindexed.md"
+    unindexed.write_text(
+        "---\nstatus: active\n---\n# L-20260201-unindexed\nUnindexed active lesson.\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(cfg_path)
+    cfg.recall.lifecycle_stats_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg.recall.lifecycle_stats_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "entries": {
+                    "lesson:L-20260201-unindexed": {
+                        "entry_id": "L-20260201-unindexed",
+                        "kind": "lesson",
+                        "hits": 1,
+                        "first_seen_at": "2026-01-01T00:00:00Z",
+                        "last_hit_at": "2026-01-01T00:00:00Z",
+                        "consecutive_unused_days": 100,
+                        "status": "archived",
+                        "deprecated_reason": "stale telemetry",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    engine = RecallEngine(cfg)
+    resp = engine.search("L-20260201-unindexed", top_k=3, lexical_only=True)
+    assert [h.entry_id for h in resp.hits] == ["L-20260201-unindexed"]
+    assert resp.hits[0].status == "active"
+
+
+def test_session_pruning_respects_custom_lifecycle_stats_filename(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    custom_file = state_dir / "custom_lifecycle.json"
+    custom_file.write_text('{"version": 1, "entries": {}}', encoding="utf-8")
+    old_ts = (datetime.now(timezone.utc) - timedelta(days=365)).timestamp()
+    os.utime(custom_file, (old_ts, old_ts))
+
+    for idx in range(MAX_STATE_FILES + 5):
+        (state_dir / f"sess_{idx:03d}.json").write_text("{}", encoding="utf-8")
+
+    save_session_state(
+        state_dir,
+        "sess_latest",
+        {"recall_turn": 1},
+        reserved_files=("custom_lifecycle.json",),
+    )
+    assert custom_file.is_file()

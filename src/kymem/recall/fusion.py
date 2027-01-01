@@ -176,14 +176,16 @@ def fuse_rrf(
             continue
 
         raw_rrf = float(slot["rrf_score"])
+        exact_id = bool(slot["exact_id"])
+        pre_decay_score = round(raw_rrf, 6)
+        if not exact_id and pre_decay_score < min_score:
+            continue
+
         if lifecycle_status in ("stale", "archived"):
             raw_rrf *= clamped_decay
 
         score = round(raw_rrf, 6)
-        exact_id = bool(slot["exact_id"])
         channels_tuple = tuple(slot["channels"])  # type: ignore[arg-type]
-        if not exact_id and score < min_score:
-            continue
 
         channel_scores = dict(slot["channel_scores"])  # type: ignore[arg-type]
         if (

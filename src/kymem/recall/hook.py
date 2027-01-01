@@ -184,6 +184,12 @@ class RecallEngine:
         self.config = config
         self.recall = config.recall
 
+    def _reserved_state_files(self) -> tuple[str, ...]:
+        stats_path = self.recall.lifecycle_stats_path
+        if stats_path.parent.resolve(strict=False) == self.recall.state_dir.resolve(strict=False):
+            return (stats_path.name,)
+        return ()
+
     def _lookup_index_entry(self, entry_id: str) -> _Candidate | None:
         for index_path, kind, stop_retired in (
             (self.recall.lessons_dir / "INDEX.md", "lesson", True),
@@ -298,11 +304,7 @@ class RecallEngine:
             sig_hits = search_signatures(query, searchable_docs, self.recall, limit=pool_limit)
             sig_candidates: list[ChannelCandidate] = []
             for rank, sig in enumerate(sig_hits, start=1):
-                if (
-                    sig.key not in lifecycle_status_by_key
-                    and sig.entry_id not in lifecycle_status_by_key
-                    and sig.target.is_file()
-                ):
+                if sig.key not in lifecycle_map and sig.target.is_file():
                     try:
                         fm_raw, _ = strip_frontmatter(
                             sig.target.read_text(encoding="utf-8", errors="replace")[:2048]
@@ -587,7 +589,12 @@ class RecallEngine:
             state["last_transcript_offset"] = offset
             state["last_checkpoint_count"] = ckpts
 
-        save_session_state(self.recall.state_dir, conv_id, state)
+        save_session_state(
+            self.recall.state_dir,
+            conv_id,
+            state,
+            reserved_files=self._reserved_state_files(),
+        )
         log_hook_event(
             self.recall.log_path,
             "session_start",
@@ -736,7 +743,12 @@ class RecallEngine:
         elif is_new_user_turn:
             state["last_input_hash"] = input_hash
 
-        save_session_state(self.recall.state_dir, conv_id, state)
+        save_session_state(
+            self.recall.state_dir,
+            conv_id,
+            state,
+            reserved_files=self._reserved_state_files(),
+        )
         if not messages:
             return {}
         return format_hook_output(client, event, "\n\n".join(messages))

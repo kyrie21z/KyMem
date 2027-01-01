@@ -484,15 +484,15 @@ def resolve_entry_lifecycle(
     first_seen_at = record.first_seen_at if record is not None else ""
     last_hit_at = record.last_hit_at if record is not None else ""
 
-    anchor: datetime | None = None
-    if last_hit_at:
-        anchor = _parse_timestamp(last_hit_at)
-    if anchor is None and first_seen_at:
-        anchor = _parse_timestamp(first_seen_at)
-    if anchor is None and doc.fm_updated_at:
-        anchor = _parse_timestamp(doc.fm_updated_at)
-    if anchor is None and doc.mtime_epoch > 0.0:
+    telemetry_anchor = _parse_timestamp(last_hit_at) or _parse_timestamp(first_seen_at)
+    fm_anchor = _parse_timestamp(doc.fm_updated_at) if doc.fm_updated_at else None
+    anchors = [ts for ts in (telemetry_anchor, fm_anchor) if ts is not None]
+    if anchors:
+        anchor: datetime | None = max(anchors)
+    elif doc.mtime_epoch > 0.0:
         anchor = datetime.fromtimestamp(doc.mtime_epoch, tz=timezone.utc)
+    else:
+        anchor = None
 
     unused_days = _days_between(anchor, current)
 
