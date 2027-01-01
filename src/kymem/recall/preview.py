@@ -263,15 +263,20 @@ def _load_inline_rules(triggers_path: Path) -> dict[str, str]:
     return rules
 
 
+_CONTEXT_BOUNDARY_RE = re.compile(
+    r"</?kymem_recall_context[^>]*>",
+    flags=re.IGNORECASE,
+)
+
+
 def sanitize_inline_snippet(text: str, *, max_chars: int) -> str:
     """Normalize whitespace, strip boundary breakout markers, and cap snippet length."""
     cleaned = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", " ", text)
-    cleaned = re.sub(
-        r"</?kymem_recall_context[^>]*>",
-        "",
-        cleaned,
-        flags=re.IGNORECASE,
-    )
+    while True:
+        next_cleaned = _CONTEXT_BOUNDARY_RE.sub("", cleaned)
+        if next_cleaned == cleaned:
+            break
+        cleaned = next_cleaned
     normalized = " ".join(cleaned.split())
     if not normalized:
         return ""

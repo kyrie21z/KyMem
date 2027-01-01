@@ -39,6 +39,10 @@ _BUILTIN_SKIP_PREFIXES: tuple[str, ...] = (
 )
 
 _TRIVIAL_TRAILING_RE = re.compile(r"[.!?,。！？，\s]+$")
+_TRIVIAL_SPLIT_RE = re.compile(r"[,!?;，。！？；\s]+")
+_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+_MAX_BM25_QUERY_CHARS = 4096
+_MAX_BM25_QUERY_TERMS = 64
 
 TRIVIAL_EXACT: frozenset[str] = frozenset(
     {
@@ -362,10 +366,16 @@ def is_trivial_input(
     if cleaned in TRIVIAL_EXACT:
         return True
 
+    parts = [p for p in _TRIVIAL_SPLIT_RE.split(cleaned) if p]
+    if parts and all(part in TRIVIAL_EXACT for part in parts):
+        return True
+
     if stripped.startswith("/") and len(stripped.split()) == 1:
         return True
 
     if len(stripped) < 6 and not re.search(r"[/\\._-]", stripped):
+        if _CJK_RUN_RE.search(stripped) and tokenize_bm25(stripped):
+            return False
         return True
 
     return False
@@ -553,12 +563,18 @@ def search_bm25(
     if not docs or limit <= 0:
         return []
 
-    raw_q_tokens = tokenize_bm25(query)
+    bounded_query = (
+        f"{query[:3072]}\n{query[-1024:]}"
+        if len(query) > _MAX_BM25_QUERY_CHARS
+        else query
+    )
+    raw_q_tokens = tokenize_bm25(bounded_query)
     if not raw_q_tokens:
         return []
 
-    q_terms = list(dict.fromkeys(raw_q_tokens))
+    q_terms = list(dict.fromkeys(raw_q_tokens))[:_MAX_BM25_QUERY_TERMS]
     n_docs = len(docs)
+    effective_n = max(n_docs, 3)
 
     doc_tfs: list[dict[str, float]] = []
     doc_lens: list[float] = []
@@ -622,7 +638,7 @@ def search_bm25(
                 compound_matched += 1
 
             doc_freq = df[term]
-            idf = math.log(1.0 + (n_docs - doc_freq + 0.5) / (doc_freq + 0.5))
+            idf = math.log(1.0 + (effective_n - doc_freq + 0.5) / (doc_freq + 0.5))
             denom = freq + k1 * (1.0 - b + b * (dl / avgdl))
             score += idf * ((freq * (k1 + 1.0)) / denom)
 
@@ -635,9 +651,10 @@ def search_bm25(
             if meta_matched == 0 and score < max(1.4, min_single_term_score):
                 continue
         elif require_min_match:
-            if score < min_score:
-                continue
-            if matched < 2 and tag_matched < 1 and compound_matched < 1:
+            if tag_matched >= 1 or compound_matched >= 1:
+                if score < max(1.1, min_single_term_score):
+                    continue
+            elif matched < 2 or score < min_score:
                 continue
         else:
             if score < min_single_term_score:

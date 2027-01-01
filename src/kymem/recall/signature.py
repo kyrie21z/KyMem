@@ -65,6 +65,9 @@ _UNIT_AFTER_NUM_RE = re.compile(
 # Generic false-positive uppercase words that match _ERRNO_MACRO_RE shape
 _ERRNO_IGNORE = frozenset({"EXIT", "ELSE", "EXEC", "EVAL", "ENUM", "EDIT", "ECHO", "ENVS", "EXPR", "EACH"})
 
+_MAX_SIG_QUERY_CHARS = 4096
+DEFAULT_MAX_SIGNATURES = 32
+
 
 @dataclass(frozen=True, slots=True)
 class ExtractedSignature:
@@ -91,10 +94,20 @@ class SignatureHit:
     allow_refresh: bool = True
 
 
-def extract_signatures(text: str) -> list[ExtractedSignature]:
+def extract_signatures(
+    text: str,
+    *,
+    max_signatures: int = DEFAULT_MAX_SIGNATURES,
+) -> list[ExtractedSignature]:
     """Extract verbatim error signatures, library/file names, hardware IDs, flags, and env vars."""
     if not text.strip():
         return []
+
+    bounded = (
+        f"{text[-1024:]}\n{text[:3072]}"
+        if len(text) > _MAX_SIG_QUERY_CHARS
+        else text
+    )
 
     found: list[ExtractedSignature] = []
     seen_lower: set[str] = set()
@@ -106,36 +119,42 @@ def extract_signatures(text: str) -> list[ExtractedSignature]:
         seen_lower.add(key)
         found.append(ExtractedSignature(value=raw_value, category=category, weight=weight))
 
-    for match in _FILE_OR_LIB_RE.finditer(text):
-        _add(match.group(0), "file_or_lib", 1.6)
+    for match in _FILE_OR_LIB_RE.finditer(bounded):
+        val = match.group(0)
+        is_shared_lib = ".so" in val.lower() or val.lower().endswith((".dll", ".dylib"))
+        _add(val, "file_or_lib", 1.65 if is_shared_lib else 1.35)
 
-    for match in _PCI_ID_RE.finditer(text):
+    for match in _PCI_ID_RE.finditer(bounded):
         _add(match.group(0), "hardware_id", 1.7)
 
-    for match in _HEX_CODE_RE.finditer(text):
+    for match in _HEX_CODE_RE.finditer(bounded):
         _add(match.group(0), "hex_code", 1.5)
 
-    for match in _DOTTED_SYMBOL_RE.finditer(text):
+    for match in _DOTTED_SYMBOL_RE.finditer(bounded):
         _add(match.group(0), "dotted_symbol", 1.5)
 
-    for match in _EXCEPTION_RE.finditer(text):
+    for match in _EXCEPTION_RE.finditer(bounded):
         _add(match.group(0), "exception", 1.4)
 
-    for match in _ERRNO_MACRO_RE.finditer(text):
+    for match in _ERRNO_MACRO_RE.finditer(bounded):
         val = match.group(0)
         if val not in _ERRNO_IGNORE:
             _add(val, "errno_macro", 1.5)
 
-    for match in _ENV_VAR_RE.finditer(text):
+    for match in _ENV_VAR_RE.finditer(bounded):
         _add(match.group(0), "env_var", 1.35)
 
-    for match in _CLI_FLAG_RE.finditer(text):
+    for match in _CLI_FLAG_RE.finditer(bounded):
         val = match.group(0)
         if val.lower() not in _TRIVIAL_CLI_FLAGS:
             _add(val, "cli_flag", 1.25)
 
-    for match in _HTTP_STATUS_RE.finditer(text):
+    for match in _HTTP_STATUS_RE.finditer(bounded):
         _add(match.group(1), "http_status", 1.2)
+
+    if max_signatures > 0 and len(found) > max_signatures:
+        found.sort(key=lambda item: -item.weight)
+        found = found[:max_signatures]
 
     return found
 
@@ -155,12 +174,14 @@ def _signature_matches_text(
     text: str,
     *,
     sig_lower: str | None = None,
+    text_lower: str | None = None,
 ) -> bool:
     """Match a verbatim signature with non-alphanumeric boundary discipline."""
     if not text:
         return False
     needle = sig.value.lower() if sig_lower is None else sig_lower
-    if needle not in text.lower():
+    haystack_lower = text.lower() if text_lower is None else text_lower
+    if needle not in haystack_lower:
         return False
     if sig.category == "http_status":
         for m in pattern.finditer(text):
@@ -209,18 +230,36 @@ def search_signatures(
     if not sigs or not docs:
         return hits[:limit]
 
-    compiled = [(sig, _compile_signature_pattern(sig)) for sig in sigs]
+    compiled = [(sig, sig.value.lower(), _compile_signature_pattern(sig)) for sig in sigs]
     scored: list[tuple[float, str, CorpusDocument, list[str]]] = []
     for doc in docs:
         if doc.key in seen_keys or doc.entry_id in seen_ids:
             continue
         meta_text = f"{doc.entry_id} {doc.title} {' '.join(doc.tags)} {doc.section}"
+        meta_lower = meta_text.lower()
+        body_lower = doc.body.lower() if doc.body else ""
         total_score = 0.0
         matched: list[str] = []
 
-        for sig, pattern in compiled:
-            in_meta = _signature_matches_text(sig, pattern, meta_text)
-            in_body = _signature_matches_text(sig, pattern, doc.body) if doc.body else False
+        for sig, sig_lower, pattern in compiled:
+            in_meta = _signature_matches_text(
+                sig,
+                pattern,
+                meta_text,
+                sig_lower=sig_lower,
+                text_lower=meta_lower,
+            )
+            in_body = (
+                _signature_matches_text(
+                    sig,
+                    pattern,
+                    doc.body,
+                    sig_lower=sig_lower,
+                    text_lower=body_lower,
+                )
+                if doc.body
+                else False
+            )
             if in_meta:
                 total_score += 3.0 * sig.weight
                 matched.append(sig.value)

@@ -111,7 +111,7 @@ def _load_entries_with_bodies(
     docs: list[CorpusDocument] = []
 
     for entry in entries:
-        target_key = str(entry.target)
+        cache_key = entry.key
         meta_fp = _meta_fingerprint(entry, max_body_chars)
         try:
             st = entry.target.stat()
@@ -121,7 +121,7 @@ def _load_entries_with_bodies(
             mtime_ns = -1
             size = -1
 
-        hit = cached.get(target_key)
+        hit = cached.get(cache_key)
         if (
             hit is not None
             and hit["mtime_ns"] == mtime_ns
@@ -133,7 +133,7 @@ def _load_entries_with_bodies(
             doc_len = float(hit["doc_len"])
             meta_terms = frozenset(hit["meta_terms"])
             tag_terms = frozenset(hit["tag_terms"])
-            updated_cache[target_key] = hit
+            updated_cache[cache_key] = hit
         else:
             body = (
                 _read_body_excerpt(entry.target, max_body_chars=max_body_chars)
@@ -149,7 +149,7 @@ def _load_entries_with_bodies(
             )
             meta_terms = frozenset(meta_terms_set)
             tag_terms = frozenset(tag_terms_set)
-            updated_cache[target_key] = {
+            updated_cache[cache_key] = {
                 "mtime_ns": mtime_ns,
                 "size": size,
                 "meta_fp": meta_fp,

@@ -519,10 +519,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "hook":
-        if getattr(args, "hook_command", None) == "recall":
-            from kymem.recall.hook import run_hook_stdin
-
-            return run_hook_stdin(config)
         parser.parse_args(["hook", "--help"])
         return 0
 

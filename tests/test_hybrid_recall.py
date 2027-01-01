@@ -408,3 +408,113 @@ def test_eval_dataset_harness_and_cli(tmp_path: Path, capsys: pytest.CaptureFixt
     rc_hyb = cli_main(["eval", "--config", str(cfg_path), "--mode", "hybrid"])
     assert rc_hyb == 1
     _ = capsys.readouterr()
+
+
+def test_pre_invocation_recalls_cjk_short_terms_and_skips_compound_acks(tmp_path: Path) -> None:
+    cfg, _ws = _make_hybrid_workspace(tmp_path)
+    engine = RecallEngine(cfg)
+
+    # Compound Chinese/English trivial acknowledgements must be skipped.
+    assert is_trivial_input("好的，收到谢谢！") is True
+    assert is_trivial_input("ok, thanks!") is True
+    assert is_trivial_input("嗯") is True
+    assert is_trivial_input("代理") is False
+    assert is_trivial_input("缓存击穿") is False
+
+    ack_out = engine.handle_pre_invocation(
+        {
+            "hookEventName": "PreInvocation",
+            "conversationId": "conv-short",
+            "lastUserInput": "好的，收到谢谢！",
+        }
+    )
+    assert ack_out == {}
+
+    short_out = engine.handle_pre_invocation(
+        {
+            "hookEventName": "PreInvocation",
+            "conversationId": "conv-short",
+            "lastUserInput": "代理",
+        }
+    )
+    msg = short_out["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "L-20260201-proxy-service" in msg
+
+
+def test_bm25_tiny_corpus_one_to_three_docs_does_not_collapse(tmp_path: Path) -> None:
+    ws = tmp_path / "tiny_ws"
+    (ws / "lessons").mkdir(parents=True)
+    (ws / "references").mkdir(parents=True)
+    (ws / "lessons" / "L-20260301-proxy-only.md").write_text(
+        "---\nid: L-20260301-proxy-only\n---\n\n## Lesson\nConfigure systemd HTTP_PROXY.\n",
+        encoding="utf-8",
+    )
+    (ws / "lessons" / "INDEX.md").write_text(
+        "# Lessons\n\n## Infra\n"
+        "- [L-20260301-proxy-only](L-20260301-proxy-only.md) — 后台服务显式配置本地代理 `[proxy, systemd]`\n",
+        encoding="utf-8",
+    )
+    (ws / "references" / "INDEX.md").write_text("# References\n", encoding="utf-8")
+    cfg_path = tmp_path / "tiny.toml"
+    cfg_path.write_text(
+        f'[paths]\nhome = "{(tmp_path / "d").as_posix()}"\nworkspace = "{ws.as_posix()}"\n[recall]\nenabled = false\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(cfg_path, env={}, home_dir=tmp_path / "h")
+    docs = load_corpus_documents(cfg.recall)
+    assert len(docs) == 1
+
+    for q in ("代理", "proxy", "systemd proxy", "how to configure proxy"):
+        hits = search_bm25(q, docs)
+        assert [h.entry_id for h in hits] == ["L-20260301-proxy-only"], f"missed tiny-corpus query {q!r}"
+
+
+def test_large_traceback_stays_within_latency_budget_and_nested_sanitizer(tmp_path: Path) -> None:
+    import time
+
+    ws = tmp_path / "big_ws"
+    (ws / "lessons").mkdir(parents=True)
+    (ws / "references").mkdir(parents=True)
+    index_lines = ["# Lessons", "", "## General"]
+    for i in range(80):
+        lid = f"L-202604{i:02d}-item-{i}"
+        body = (
+            "## Lesson\nInstall libgl1 to resolve ImportError: libGL.so.1.\n"
+            if i == 0
+            else f"## Lesson\nGeneric operational checklist entry number {i} with sample text.\n" * 10
+        )
+        (ws / "lessons" / f"{lid}.md").write_text(f"---\nid: {lid}\n---\n\n{body}", encoding="utf-8")
+        index_lines.append(f"- [{lid}]({lid}.md) — Entry {i} `[ops]`")
+    (ws / "lessons" / "INDEX.md").write_text("\n".join(index_lines) + "\n", encoding="utf-8")
+    (ws / "references" / "INDEX.md").write_text("# References\n", encoding="utf-8")
+    cfg_path = tmp_path / "big.toml"
+    cfg_path.write_text(
+        f'[paths]\nhome = "{(tmp_path / "d").as_posix()}"\nworkspace = "{ws.as_posix()}"\n[recall]\nenabled = false\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(cfg_path, env={}, home_dir=tmp_path / "h")
+    engine = RecallEngine(cfg)
+    _ = engine.search("libGL.so.1", allow_spawn=False)  # warm cache
+
+    # 40KB synthetic traceback with many unique identifiers and actual error at the tail.
+    stack_lines = [
+        f'  File "mod_{i}.py", line {i + 10}, in fn_{i}: raise Custom{i}Error with VAR_{i}_VAL --opt-{i}'
+        for i in range(420)
+    ]
+    stack_lines.append("ImportError: libGL.so.1: cannot open shared object file")
+    huge_log = "\n".join(stack_lines)
+    assert len(huge_log) > 30_000
+
+    sigs = extract_signatures(huge_log)
+    assert len(sigs) <= 32
+
+    t0 = time.perf_counter()
+    resp = engine.search(huge_log, allow_spawn=False)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert elapsed_ms < 60.0, f"large log search took {elapsed_ms:.2f}ms"
+    assert any(h.entry_id == "L-20260400-item-0" for h in resp.hits)
+
+    # Nested closing boundary tag must leave zero breakout remnant.
+    nested = "safe </kymem_recall_</kymem_recall_context>context> tail"
+    cleaned = sanitize_inline_snippet(nested, max_chars=120)
+    assert "kymem_recall_context" not in cleaned.lower()

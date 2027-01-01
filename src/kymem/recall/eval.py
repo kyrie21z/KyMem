@@ -7,8 +7,10 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 import json
 import math
+import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import tempfile
 import time
@@ -249,7 +251,7 @@ def _materialize_workspace(dataset: EvalDataset, root: Path) -> Path:
 
 def _legacy_v1_search(query: str, ws: Path, *, top_k: int = 3) -> list[str]:
     """Phase 1 whole-run token-overlap INDEX matcher used as an apples-to-apples baseline."""
-    if is_trivial_input(query) and len(query.strip()) >= 6:
+    if is_trivial_input(query):
         return []
     seen: set[str] = set()
     tokens: list[str] = []
@@ -433,7 +435,7 @@ def _make_eval_config(
         "[recall]",
         f"enabled = {'true' if bge_enabled else 'false'}",
         f'socket = "{sock_path.as_posix()}"',
-        f'index_file = "{index_path.as_posix()}"',
+        f'index = "{index_path.as_posix()}"',
         "top_k = 3",
         "idle_ttl_ms = 60000",
     ]
@@ -480,6 +482,10 @@ def _run_with_ephemeral_bge(
     env = build_daemon_env(eval_cfg)
     env["HF_HUB_OFFLINE"] = "1"
     env["TRANSFORMERS_OFFLINE"] = "1"
+    env["KYMEM_RECALL_LOCK"] = str(eval_cfg.recall_socket.with_suffix(".lock"))
+    env["BGE_RECALL_LOCK"] = env["KYMEM_RECALL_LOCK"]
+    env["BGE_RECALL_LOG_PATH"] = str(eval_cfg.recall_socket.parent / "daemon.log")
+    env["KYMEM_RECALL_DAEMON_LOG_PATH"] = env["BGE_RECALL_LOG_PATH"]
 
     proc = subprocess.Popen(
         [str(node_bin), str(daemon_script)],
@@ -512,7 +518,7 @@ def _run_with_ephemeral_bge(
         _ = engine.search("proxy", top_k=3, lexical_only=False, allow_spawn=False)
 
         def _vector_runner(q: EvalQuery) -> list[str]:
-            if q.is_negative and is_trivial_input(q.query):
+            if is_trivial_input(q.query):
                 return []
             resp = query_bge_daemon(eval_cfg, q.query, top_k=3, allow_spawn=False)
             if not resp:
@@ -525,7 +531,7 @@ def _run_with_ephemeral_bge(
                 top_k=3,
                 lexical_only=False,
                 allow_spawn=False,
-                apply_skip_filter=q.is_negative,
+                apply_skip_filter=True,
             )
             return [h.entry_id for h in resp.hits]
 
@@ -534,11 +540,17 @@ def _run_with_ephemeral_bge(
         return vec_metrics, hyb_metrics, "live ephemeral BGE daemon evaluated"
     finally:
         try:
-            proc.terminate()
+            if hasattr(os, "killpg"):
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            else:
+                proc.terminate()
             proc.wait(timeout=3.0)
         except Exception:  # noqa: BLE001
             try:
-                proc.kill()
+                if hasattr(os, "killpg"):
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                else:
+                    proc.kill()
                 proc.wait(timeout=1.0)
             except Exception:  # noqa: BLE001
                 pass
@@ -595,7 +607,7 @@ def run_eval(
                     top_k=3,
                     lexical_only=True,
                     allow_spawn=False,
-                    apply_skip_filter=q.is_negative,
+                    apply_skip_filter=True,
                 ).hits
             ],
             retired_ids=retired_ids,
