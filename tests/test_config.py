@@ -131,6 +131,62 @@ def test_invalid_toml_and_bad_field_types_raise(tmp_path: Path) -> None:
     with pytest.raises(ConfigError):
         load_config(bad_section, env={}, home_dir=tmp_path)
 
+
+def test_extended_subsystem_sections_and_env_overrides(tmp_path: Path) -> None:
+    fake_home = tmp_path / "userhome"
+    cfg_file = tmp_path / "extended.toml"
+    cfg_file.write_text(
+        "\n".join(
+            [
+                "[paths]",
+                'home = "data"',
+                'workspace = "ws"',
+                "",
+                "[projects]",
+                'meta_project_slug = "meta"',
+                'aliases = { app = ["AppRepo", "app-wt"] }',
+                "",
+                "[recall]",
+                "top_k = 5",
+                "refresh_interval_turns = 10",
+                'extra_skip_prefixes = ["BOT:"]',
+                'paired_entries = [["C-a", "C-b"]]',
+                "",
+                "[rules]",
+                'clients = ["codex", "gemini"]',
+                "",
+                "[sync]",
+                'publisher_repo = "pub"',
+                'expected_remotes = ["https://example.com/repo.git"]',
+                "audit_max_age_seconds = 7200",
+                "",
+                "[handoff]",
+                "max_lines = 32",
+                'link_scheme = "custom-thread://"',
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    cfg = load_config(
+        cfg_file,
+        env={"KYMEM_RECALL_TOP_K": "4", "KYMEM_SYNC_AUDIT_DIR": str(tmp_path / "audit")},
+        home_dir=fake_home,
+    )
+    assert cfg.recall.top_k == 4
+    assert cfg.recall.refresh_interval_turns == 10
+    assert cfg.recall.extra_skip_prefixes == ("BOT:",)
+    assert cfg.recall.project_mappings == (("AppRepo", "app"), ("app-wt", "app"))
+    assert cfg.recall.meta_project_slug == "meta"
+    assert cfg.recall.paired_entries == (("C-a", "C-b"),)
+    assert cfg.rules.clients == ("codex", "gemini")
+    assert cfg.sync.publisher_repo == (tmp_path / "data" / "pub")
+    assert cfg.sync.audit_dir == tmp_path / "audit"
+    assert cfg.sync.audit_max_age_seconds == 7200
+    assert cfg.handoff.max_lines == 32
+    assert cfg.handoff.link_scheme == "custom-thread://"
+    assert cfg.resolved_daemon_bin().name == "daemon.mjs"
+
     bad_field = tmp_path / "bad_field.toml"
     bad_field.write_text("[paths]\nhome = 42\n", encoding="utf-8")
     with pytest.raises(ConfigError):

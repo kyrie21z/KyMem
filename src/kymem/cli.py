@@ -5,11 +5,33 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 import json
+from pathlib import Path
 import sys
+from typing import Any
 
 from kymem import __version__
-from kymem.config import ConfigError, load_config
+from kymem.config import ConfigError, KyMemConfig, load_config
+from kymem.handoff import EXIT_VALIDATION, HandoffEngine
+from kymem.install import InstallReport, install_client_hooks
 from kymem.probe import DoctorReport, StatusReport, collect_status, run_doctor
+from kymem.recall import RecallEngine, SearchResponse, run_hook_stdin
+from kymem.rules import install_rules
+from kymem.sync import (
+    PeerSyncEngine,
+    SyncError,
+    check_freshness,
+    collect_current_state,
+    format_current_state_markdown,
+)
+
+
+def _add_config_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--config",
+        dest="config",
+        default=argparse.SUPPRESS,
+        help="Path to a KyMem TOML configuration file.",
+    )
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -31,37 +53,188 @@ def _build_parser() -> argparse.ArgumentParser:
 
     subparsers = parser.add_subparsers(dest="command")
 
+    # status
     status_parser = subparsers.add_parser(
         "status",
         help="Show read-only workspace, recall, and hook status.",
     )
-    status_parser.add_argument(
-        "--config",
-        dest="config",
-        default=argparse.SUPPRESS,
-        help="Path to a KyMem TOML configuration file.",
-    )
-    status_parser.add_argument(
-        "--json",
-        action="store_true",
-        help="Emit status as JSON.",
-    )
+    _add_config_option(status_parser)
+    status_parser.add_argument("--json", action="store_true", help="Emit status as JSON.")
 
+    # doctor
     doctor_parser = subparsers.add_parser(
         "doctor",
         help="Run read-only environment and privacy boundary diagnostics.",
     )
-    doctor_parser.add_argument(
-        "--config",
-        dest="config",
-        default=argparse.SUPPRESS,
-        help="Path to a KyMem TOML configuration file.",
+    _add_config_option(doctor_parser)
+    doctor_parser.add_argument("--json", action="store_true", help="Emit diagnostics as JSON.")
+
+    # search
+    search_parser = subparsers.add_parser(
+        "search",
+        help="Search local knowledge using BGE semantic recall with lexical fallback.",
     )
-    doctor_parser.add_argument(
-        "--json",
+    _add_config_option(search_parser)
+    search_parser.add_argument("query", help="Query string to search.")
+    search_parser.add_argument("--project", default=None, help="Optional project slug for boost.")
+    search_parser.add_argument("--top-k", type=int, default=None, help="Maximum hits to return.")
+    search_parser.add_argument(
+        "--lexical-only",
         action="store_true",
-        help="Emit diagnostics as JSON.",
+        help="Bypass the BGE daemon and run lexical INDEX search only.",
     )
+    search_parser.add_argument(
+        "--no-spawn",
+        action="store_true",
+        help="Do not auto-start the BGE daemon if stopped.",
+    )
+    search_parser.add_argument("--json", action="store_true", help="Emit search hits as JSON.")
+
+    # hook
+    hook_parser = subparsers.add_parser(
+        "hook",
+        help="Run client lifecycle hook handlers over stdin/stdout JSON.",
+    )
+    _add_config_option(hook_parser)
+    hook_sub = hook_parser.add_subparsers(dest="hook_command")
+    hook_recall = hook_sub.add_parser(
+        "recall",
+        help="Handle SessionStart / PreInvocation / UserPromptSubmit hook JSON on stdin.",
+    )
+    _add_config_option(hook_recall)
+
+    # rules
+    rules_parser = subparsers.add_parser(
+        "rules",
+        help="Render and distribute canonical agent rules to configured clients.",
+    )
+    _add_config_option(rules_parser)
+    rules_sub = rules_parser.add_subparsers(dest="rules_command")
+    rules_install = rules_sub.add_parser("install", help="Install/refresh client rule files.")
+    _add_config_option(rules_install)
+    rules_install.add_argument("--dry-run", action="store_true", help="Preview changes without writing.")
+    rules_install.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    # sync
+    sync_parser = subparsers.add_parser(
+        "sync",
+        help="Synchronize local Markdown lessons with git publisher or inspect freshness.",
+    )
+    _add_config_option(sync_parser)
+    sync_parser.add_argument("--dry-run", action="store_true", help="Preview sync actions.")
+    sync_parser.add_argument("--no-fetch", action="store_true", help="Skip git fetch.")
+    sync_parser.add_argument("--no-push", action="store_true", help="Skip git push.")
+    sync_sub = sync_parser.add_subparsers(dest="sync_command")
+
+    sync_run = sync_sub.add_parser("run", help="Run a peer reconciliation cycle.")
+    _add_config_option(sync_run)
+    sync_run.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS, help="Preview sync actions.")
+    sync_run.add_argument("--no-fetch", action="store_true", default=argparse.SUPPRESS, help="Skip git fetch.")
+    sync_run.add_argument("--no-push", action="store_true", default=argparse.SUPPRESS, help="Skip git push.")
+
+    sync_resolve = sync_sub.add_parser("resolve", help="Resolve a conflicted document.")
+    _add_config_option(sync_resolve)
+    sync_resolve.add_argument("key", help="Document key (e.g. lessons:L-20260101-example).")
+    sync_resolve.add_argument("--keep", required=True, choices=("repo", "git"))
+    sync_resolve.add_argument("--no-push", action="store_true", default=argparse.SUPPRESS, help="Skip git push.")
+
+    sync_base = sync_sub.add_parser("baseline", help="Record baseline hashes from one peer.")
+    _add_config_option(sync_base)
+    sync_base.add_argument("--from", dest="source", required=True, choices=("repo", "git"))
+
+    sync_state = sync_sub.add_parser("state", help="Inspect current pointers and local freshness.")
+    _add_config_option(sync_state)
+    sync_state.add_argument("--root", type=Path, default=None, help="Optional project root override.")
+    sync_state.add_argument("--limit", type=int, default=5, help="Max recent records to show.")
+    sync_state.add_argument("--json", action="store_true", help="Emit JSON output.")
+    sync_state.add_argument("--check", action="store_true", help="Run freshness gate (exit 0/1).")
+
+    # handoff
+    handoff_parser = subparsers.add_parser(
+        "handoff",
+        help="Atomic handoff publication, rollback, registry check, and dream-state updates.",
+    )
+    _add_config_option(handoff_parser)
+    handoff_sub = handoff_parser.add_subparsers(dest="handoff_command")
+
+    hf_verify = handoff_sub.add_parser("verify-registry", help="Verify registry.md schema/binding.")
+    _add_config_option(hf_verify)
+    hf_verify.add_argument("--registry", type=Path, default=None)
+    hf_verify.add_argument("--project", default=None)
+    hf_verify.add_argument("--env-id", default=None)
+    hf_verify.add_argument("--project-id", default=None)
+    hf_verify.add_argument("--thread-id", default=None)
+    hf_verify.add_argument("--generation", default=None)
+
+    hf_hash = handoff_sub.add_parser("hash", help="Compute SHA-256 and line count of a file.")
+    _add_config_option(hf_hash)
+    hf_hash.add_argument("--file", type=Path, required=True)
+
+    hf_val = handoff_sub.add_parser("validate-candidate", help="Validate candidate handoff.")
+    _add_config_option(hf_val)
+    hf_val.add_argument("--candidate", type=Path, required=True)
+    hf_val.add_argument("--base", type=Path, required=True)
+
+    hf_pub = handoff_sub.add_parser("publish-handoff", help="Atomically publish validated handoff.")
+    _add_config_option(hf_pub)
+    hf_pub.add_argument("--candidate", type=Path, required=True)
+    hf_pub.add_argument("--target", type=Path, required=True)
+    hf_pub.add_argument("--prev-generation", default=None)
+    hf_pub.add_argument("--lock", type=Path, default=None)
+
+    hf_rb = handoff_sub.add_parser("rollback-handoff", help="Roll back handoff to .prev backup.")
+    _add_config_option(hf_rb)
+    hf_rb.add_argument("--target", type=Path, required=True)
+    hf_rb.add_argument("--expected-sha", default=None)
+    hf_rb.add_argument("--state", type=Path, default=None)
+    hf_rb.add_argument("--project", default=None)
+    hf_rb.add_argument("--lock", type=Path, default=None)
+
+    hf_state = handoff_sub.add_parser("update-state", help="Atomically patch dream-state.json.")
+    _add_config_option(hf_state)
+    hf_state.add_argument("--state", type=Path, required=True)
+    hf_state.add_argument("--project", required=True)
+    hf_state.add_argument("--patch-json", required=True)
+    hf_state.add_argument("--lock", type=Path, default=None)
+
+    hf_lock = handoff_sub.add_parser("lock-exec", help="Execute a command under handoff run_lock.")
+    _add_config_option(hf_lock)
+    hf_lock.add_argument("--lock", type=Path, default=None)
+    hf_lock.add_argument("cmd", nargs=argparse.REMAINDER)
+
+    # install
+    install_parser = subparsers.add_parser(
+        "install",
+        help="Install thin client hook shims pointing to KyMem (with backups and dry-run).",
+    )
+    _add_config_option(install_parser)
+    install_parser.add_argument("--dry-run", action="store_true", help="Preview shim changes only.")
+    install_parser.add_argument(
+        "--client",
+        choices=("antigravity", "codex", "all"),
+        default="antigravity",
+        help="Target client to install shims for.",
+    )
+    install_parser.add_argument(
+        "--target-dir",
+        type=Path,
+        default=None,
+        help="Override target hooks directory.",
+    )
+    install_parser.add_argument(
+        "--backup-dir",
+        type=Path,
+        default=None,
+        help="Override backup directory for replaced non-managed files.",
+    )
+    install_parser.add_argument(
+        "--compat-alias",
+        dest="compat_aliases",
+        action="append",
+        default=[],
+        help="Optional compatibility hook filename to also forward to KyMem.",
+    )
+    install_parser.add_argument("--json", action="store_true", help="Emit JSON output.")
 
     return parser
 
@@ -108,6 +281,124 @@ def _format_doctor(report: DoctorReport) -> str:
     return "\n".join(lines)
 
 
+def _format_search(resp: SearchResponse) -> str:
+    header = f"Search ({resp.backend}, {resp.latency_ms:.2f}ms) — {len(resp.hits)} hit(s)"
+    if not resp.hits:
+        return header
+    lines = [header]
+    for hit in resp.hits:
+        conf = " [high]" if hit.high_confidence else ""
+        lines.append(f"- [{hit.tag}]{conf} {hit.entry_id}: {hit.title} -> `{hit.target}`")
+        if hit.snippet:
+            lines.append(f"  > {hit.snippet}")
+    return "\n".join(lines)
+
+
+def _format_install(report: InstallReport) -> str:
+    mode = "DRY-RUN" if report.dry_run else "APPLIED"
+    lines = [f"KyMem install ({report.client}, {mode}):"]
+    for item in report.actions:
+        bk = f" (backup: {item.backup_path})" if item.backup_path else ""
+        lines.append(f"- [{item.action:<9}] {item.path} -> {item.target}{bk}")
+    return "\n".join(lines)
+
+
+def _handle_sync(args: argparse.Namespace, config: KyMemConfig) -> int:
+    sub = getattr(args, "sync_command", None) or "run"
+    if sub == "state":
+        if args.check:
+            report = check_freshness(config, root=args.root)
+            print(json.dumps(report.to_dict(), ensure_ascii=False))
+            return 0 if report.ok else 1
+        snapshot = collect_current_state(config, root=args.root, limit=args.limit)
+        if args.json:
+            print(json.dumps(snapshot, indent=2, ensure_ascii=False))
+        else:
+            print(format_current_state_markdown(snapshot), end="")
+        return 0
+
+    engine = PeerSyncEngine(config)
+    try:
+        if sub == "run":
+            code, payload = engine.run(
+                dry_run=bool(getattr(args, "dry_run", False)),
+                fetch=not bool(getattr(args, "no_fetch", False)),
+                push=not bool(getattr(args, "no_push", False)),
+            )
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+            return code
+        if sub == "resolve":
+            code, payload = engine.resolve(
+                args.key,
+                keep=args.keep,
+                push=not bool(args.no_push),
+            )
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+            return code
+        if sub == "baseline":
+            payload = engine.baseline(source=args.source)
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+            return 0
+    except SyncError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    return 1
+
+
+def _handle_handoff(args: argparse.Namespace, config: KyMemConfig) -> int:
+    sub = getattr(args, "handoff_command", None)
+    engine = HandoffEngine(config.handoff)
+    if sub == "verify-registry":
+        res = engine.verify_registry(
+            registry_path=args.registry,
+            project=args.project,
+            env_id=args.env_id,
+            project_id=args.project_id,
+            thread_id=args.thread_id,
+            generation=args.generation,
+        )
+    elif sub == "hash":
+        res = engine.hash_file(args.file)
+    elif sub == "validate-candidate":
+        res = engine.validate_candidate(args.candidate, args.base)
+    elif sub == "publish-handoff":
+        res = engine.publish_handoff(
+            args.candidate,
+            args.target,
+            prev_generation=args.prev_generation,
+            lock_path=args.lock,
+        )
+    elif sub == "rollback-handoff":
+        res = engine.rollback_handoff(
+            args.target,
+            expected_sha=args.expected_sha,
+            state_path=args.state,
+            project=args.project,
+            lock_path=args.lock,
+        )
+    elif sub == "update-state":
+        try:
+            patch: Any = json.loads(args.patch_json)
+        except json.JSONDecodeError as exc:
+            print(json.dumps({"ok": False, "code": "INVALID_PATCH_JSON", "reason": str(exc)}))
+            return EXIT_VALIDATION
+        res = engine.update_state(args.state, args.project, patch, lock_path=args.lock)
+    elif sub == "lock-exec":
+        cmd = list(args.cmd)
+        if cmd and cmd[0] == "--":
+            cmd = cmd[1:]
+        res = engine.lock_exec(cmd, lock_path=args.lock)
+        if res.payload.get("code") == "LOCK_BUSY" or res.payload.get("code") == "EMPTY_COMMAND":
+            print(json.dumps(res.payload, ensure_ascii=False))
+        return res.exit_code
+    else:
+        print(json.dumps({"ok": False, "code": "MISSING_SUBCOMMAND"}))
+        return EXIT_VALIDATION
+
+    print(json.dumps(res.payload, ensure_ascii=False))
+    return res.exit_code
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -116,14 +407,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.print_help()
         return 0
 
+    if args.command == "hook" and getattr(args, "hook_command", None) == "recall":
+        return run_hook_stdin(config_path=args.config)
+
     as_json = bool(getattr(args, "json", False))
     try:
         config = load_config(args.config)
     except ConfigError as exc:
         if as_json:
-            print(json.dumps({"error": str(exc)}, indent=2), file=sys.stderr)
+            print(json.dumps({"error": str(exc)}), file=sys.stderr)
         else:
-            print(f"kymem: config error: {exc}", file=sys.stderr)
+            print(f"kymem: {exc}", file=sys.stderr)
         return 2
 
     if args.command == "status":
@@ -142,8 +436,72 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(_format_doctor(report))
         return 0 if report.ok else 1
 
+    if args.command == "search":
+        engine = RecallEngine(config)
+        resp = engine.search(
+            args.query,
+            project_slug=args.project,
+            top_k=args.top_k,
+            lexical_only=bool(args.lexical_only),
+            allow_spawn=not bool(args.no_spawn),
+        )
+        if as_json:
+            print(json.dumps(resp.to_dict(), indent=2, ensure_ascii=False))
+        else:
+            print(_format_search(resp))
+        return 0
+
+    if args.command == "hook":
+        if getattr(args, "hook_command", None) == "recall":
+            return run_hook_stdin(config)
+        parser.parse_args(["hook", "--help"])
+        return 0
+
+    if args.command == "rules":
+        if getattr(args, "rules_command", None) == "install":
+            try:
+                report = install_rules(config.rules, dry_run=bool(args.dry_run))
+            except ValueError as exc:
+                if as_json:
+                    print(json.dumps({"error": str(exc)}), file=sys.stderr)
+                else:
+                    print(f"kymem rules: {exc}", file=sys.stderr)
+                return 1
+            if as_json:
+                print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
+            else:
+                mode = "DRY-RUN" if report.dry_run else "APPLIED"
+                print(
+                    f"Rules install ({mode}): {len(report.changed)} changed, "
+                    f"{report.managed_files} managed, {report.symlinks} symlinks"
+                )
+            return 0
+        parser.parse_args(["rules", "--help"])
+        return 0
+
+    if args.command == "sync":
+        return _handle_sync(args, config)
+
+    if args.command == "handoff":
+        return _handle_handoff(args, config)
+
+    if args.command == "install":
+        report = install_client_hooks(
+            config,
+            client=args.client,
+            target_dir=args.target_dir,
+            backup_dir=args.backup_dir,
+            compat_aliases=tuple(args.compat_aliases),
+            dry_run=bool(args.dry_run),
+        )
+        if as_json:
+            print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
+        else:
+            print(_format_install(report))
+        return 0
+
     parser.print_help()
-    return 2
+    return 1
 
 
 if __name__ == "__main__":

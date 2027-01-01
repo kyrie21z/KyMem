@@ -84,6 +84,12 @@ def test_skips_git_directory_and_binary_files(tmp_path: Path) -> None:
     assert privacy_check.scan_directory(tmp_path, env={}) == []
 
 
+def test_skips_worktree_git_pointer_file(tmp_path: Path) -> None:
+    git_ptr = tmp_path / ".git"
+    git_ptr.write_text("gitdir: /" + "home" + "/alice/repo/.git/worktrees/wt\n", encoding="utf-8")
+    assert privacy_check.scan_directory(tmp_path, env={}) == []
+
+
 def test_repository_itself_is_clean() -> None:
     exit_code = privacy_check.main(["--root", str(REPO_ROOT)])
     assert exit_code == 0
