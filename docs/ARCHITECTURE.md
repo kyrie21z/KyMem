@@ -1,71 +1,66 @@
 # KyMem Architecture
 
-KyMem is a local-first Markdown context and hybrid-recall engine. Every derived index, socket state, and generated adapter is disposable and reproducible from plain Markdown files on disk.
+KyMem is a local-first Markdown context, hybrid-recall, and read-only MCP engine. Every derived index, cache, telemetry file, and generated adapter is disposable and reproducible from plain Markdown files on disk.
 
 ## Layered Architecture
 
 ```mermaid
 flowchart TB
-    CLI["Layer 6: CLI Control Plane (kymem status / doctor / recall / dream / adapter)"]
-    Adapters["Layer 5: Client Adapters (Rule Synthesis & Lifecycle Hooks; optional Node/TS runtime boundary)"]
-    Dreaming["Layer 4: Offline Dreaming & Atomic Publish (Consolidation, Validation, Atomic Swap & Rollback)"]
-    Lifecycle["Layer 3: Context Lifecycle & Decay (Hot-Path Capture, Freshness Scoring, Demotion/Archival)"]
-    Recall["Layer 2: Hybrid Recall Engine (Local BGE UDS Daemon + Lexical/ripgrep + RRF Fusion)"]
-    Truth["Layer 1: Workspace Truth Contract (Markdown-First Canonical Tree, Index & Frontmatter Invariants)"]
+    CLI["Layer 6: CLI & MCP Control Plane (kymem status / doctor / search / stats / archive-candidates / eval / mcp)"]
+    MCP["Layer 5B: Read-Only MCP Stdio Server (JSON-RPC 2.0, NDJSON + Content-Length, Workspace Confinement)"]
+    Adapters["Layer 5A: Client Adapters (Rule Synthesis, Hook Wrappers, Sync & Atomic Handoff)"]
+    Lifecycle["Layer 4: Lifecycle Telemetry & Staleness Decay (Locked Atomic JSON + Frontmatter Authority)"]
+    Recall["Layer 3: Three-Channel Hybrid Recall (Signatures + CJK 2-gram BM25 + Local BGE UDS + RRF + MMR)"]
+    Corpus["Layer 2: mtime-Validated Corpus & Frontmatter Cache (Read-Only Markdown Loader)"]
+    Truth["Layer 1: Workspace Truth Contract (Plain Markdown Tree, INDEX.md & YAML Frontmatter)"]
 
+    CLI --> MCP
     CLI --> Adapters
-    CLI --> Dreaming
+    CLI --> Lifecycle
     CLI --> Recall
-    CLI --> Truth
-    Adapters --> Lifecycle
+    MCP --> Recall
+    MCP --> Lifecycle
+    MCP --> Truth
+    Adapters --> Recall
     Adapters --> Truth
-    Dreaming --> Lifecycle
-    Dreaming --> Truth
-    Lifecycle --> Truth
-    Recall --> Truth
+    Recall --> Lifecycle
+    Recall --> Corpus
+    Lifecycle --> Corpus
+    Corpus --> Truth
 ```
 
 ## Layer Contracts
 
-| Layer | Responsibility | Hard Invariants |
+| Layer | Modules | Responsibility & Hard Invariants |
 | --- | --- | --- |
-| **1. Workspace Truth Contract** | Owns the canonical Markdown directory tree, routing indexes, and frontmatter metadata. | Private workspaces live strictly outside the KyMem source tree. Derived artifacts never overwrite source originals. |
-| **2. Hybrid Recall Engine** | Serves fast local retrieval by fusing lexical search (`ripgrep`) with a local BGE embedding daemon over a Unix domain socket via RRF. | Read-only against Markdown files. Graceful fallback to lexical search when the UDS daemon or binary index is unavailable. |
-| **3. Context Lifecycle & Decay** | Captures concise hot-path updates, scores freshness/access signals, and marks stale entries for demotion or archival. | Bounded single-step hot-path writes; no heavy reorganization inside live agent turns. |
-| **4. Offline Dreaming & Atomic Publish** | Runs periodic offline deduplication, summary compaction, schema validation, and privacy checks before publishing updated views. | Every publish validates schema and privacy gates first, writes to a staging path, and swaps atomically with rollback on failure. |
-| **5. Client Adapters** | Compiles canonical rules and lifecycle hooks for multiple AI coding clients. Reserves an isolated optional Node/TS sub-module boundary where JS-native hooks are required. | Core Python control plane stays independent of Node/TS. Generated adapter files are deterministic and marked as generated. |
-| **6. CLI Control Plane** | Exposes stable human-readable and `--json` commands (`status`, `doctor`, and planned `recall`, `dream`, `adapter`). | Boundary validation lives at CLI/config entrypoints; internal probes operate on typed domain objects and remain read-only where promised. |
+| **1. Workspace Truth Contract** | External workspace (`lessons/`, `references/`, `projects/`, `user-profile.md`) | Owns canonical Markdown files, `INDEX.md` routing tables, and YAML frontmatter (`status`, `superseded_by`, `deprecated_reason`, `updated_at`). Strictly outside the KyMem repo; never mutated by recall, stats, or MCP tools. |
+| **2. Corpus & Frontmatter Cache** | `kymem.recall.corpus`, `kymem.recall.preview` | Loads Markdown documents with mtime/size-validated caching (`hybrid_corpus_cache.json`), stripping frontmatter once to extract both BM25 fields and authoritative lifecycle hints on the hot path. |
+| **3. Three-Channel Hybrid Recall** | `kymem.recall.signature`, `lexical`, `bge_client`, `daemon.mjs`, `fusion`, `hook`, `eval` | Overlaps local BGE UDS embedding queries with in-memory signature matching and CJK 2-gram BM25, fuses via weighted RRF (`rrf_k=60`), enforces solo-vector FP gating (`vector_solo_min_score=0.60`), and deduplicates with MMR. Gracefully falls back to offline BM25+signature when BGE is unavailable. |
+| **4. Lifecycle & Staleness Decay** | `kymem.recall.lifecycle`, `kymem.recall.state` | Tracks per-entry hits and unused days in a local atomic JSON store (`lifecycle_stats.json`) protected by `fcntl.flock` and reserved from session-state pruning. Frontmatter `status` / `superseded_by` / `updated_at` and `## Retired` sections override automated telemetry. `archived` items are excluded by default (`--include-archived` opts in); `stale` items pass pre-decay `min_score` gating then receive configurable `stale_decay` (`0.65`). |
+| **5A. Client Adapters, Sync & Handoff** | `kymem.rules`, `kymem.install`, `kymem.sync`, `kymem.handoff` | Synthesizes deterministic client instruction files, installs hook wrappers with backups, checks local sync freshness, and provides atomic handoff publish/rollback primitives. |
+| **5B. Read-Only MCP Stdio Server** | `kymem.mcp.server` | Pure-stdlib JSON-RPC 2.0 server over stdio supporting NDJSON and `Content-Length` framing and MCP `2024-11-05` / `2025-03-26`. Redirects stray Python stdout to stderr, logs exclusively to stderr or `--log-file`, and confines `kymem_read` to resolved `.md` files inside configured workspace roots. |
+| **6. CLI Control Plane** | `kymem.cli`, `kymem.config`, `kymem.probe` | Validates TOML/env/CLI configuration at boundaries (`ConfigError`) and exposes human-readable and `--json` commands. |
 
-## Phase Milestones
+## Security & Boundary Invariants
 
-### Phase 0: Product Skeleton and Read-Only Probes (Current)
+1. **Zero external runtime dependencies**: Core Python package relies solely on the Python 3.11+ standard library (`tomllib`, `fcntl`, `json`, `socket`, `pathlib`).
+2. **Strict read-only MCP boundary**: Only `kymem_search`, `kymem_status`, `kymem_stats`, and `kymem_read` are registered, all marked `readOnlyHint: true` and `destructiveHint: false`.
+3. **Path traversal & symlink protection**: `kymem_read` rejects null bytes, tilde paths, non-`.md` files, and any lexical or symlink-resolved path (`resolve(strict=True)`) outside configured workspace/knowledge directories.
+4. **Clean stdio framing**: `run_mcp_stdio` binds the raw stdout binary stream exclusively to JSON-RPC frame output and routes Python `sys.stdout` plus diagnostic logs to `stderr` (or `--log-file`).
+5. **Privacy hygiene**: `scripts/privacy_check.py` blocks personal home paths, non-example email addresses, private network IPs, and secret tokens in CI.
 
-- Standard `src/` Python package (`kymem`) with zero runtime dependencies (Python 3.11+ stdlib only).
-- Typed configuration loader (`tomllib`, XDG/env/CLI precedence, strict boundary validation).
-- Read-only `kymem status` and `kymem doctor` commands with human-readable and `--json` output, including non-destructive Unix socket probing and privacy boundary checks.
-- Standalone repository privacy scanner (`scripts/privacy_check.py`), pytest suite, and GitHub Actions CI.
+## Phase Delivery History
 
-### Phase 1: Hybrid Recall Engine
-
-- Local lexical search adapter (`rg`) and BGE Unix-socket client protocol.
-- Reciprocal Rank Fusion (RRF) ranking with deterministic tie-breaking and source line citations.
-- `kymem recall` CLI command and incremental index rebuild command.
-
-### Phase 2: Client Adapters and Lifecycle Hooks
-
-- Declarative rule synthesis from canonical Markdown sources to target client formats.
-- Hook installation, drift detection, and optional Node/TS runtime adapter boundary.
-- `kymem adapter status|sync|verify` commands.
-
-### Phase 3: Offline Dreaming and Lifecycle Decay
-
-- Freshness scoring, demotion candidates, and offline consolidation proposals.
-- Pre-publish schema, link, and privacy gate with atomic staging swap and rollback journal.
-- `kymem dream plan|apply|rollback` commands.
+- **Phase 0**: Package skeleton, typed configuration loader, read-only `status`/`doctor` probes, privacy scanner, CI.
+- **Phase 1**: Unified recall hooks, multi-client rule synthesis, local sync diagnostics, atomic handoff engine, and unified `kymem` CLI.
+- **Phase 2**: Modular three-channel hybrid recall (BGE UDS + CJK 2-gram BM25 + verbatim signatures), RRF fusion, MMR deduplication, solo-vector FP gating, and synthetic bilingual evaluation harness (`kymem eval`).
+- **Phase 3**:
+  - **3A (Lifecycle & Staleness)**: Locked atomic hit telemetry (`lifecycle_stats.json`), authoritative frontmatter status parsing, pre-decay gating + RRF staleness decay, default archive exclusion with `--include-archived`, and read-only `kymem stats` / `kymem archive-candidates`.
+  - **3B (MCP Server & OSS Readiness)**: Zero-dependency read-only MCP stdio server (`kymem mcp`), updated architecture/quickstart documentation, and CI `kymem eval --offline` regression gate.
 
 ## Explicit Non-Goals
 
 - **No external vector database servers**: KyMem does not require Qdrant, Milvus, Chroma, Postgres/pgvector, or Docker Compose stacks.
-- **No cloud-hosted memory backend**: Personal context stays local on the user's machine; synchronization is delegated to the user's own Git or encrypted storage setup.
-- **No silent mutation during inspection**: `kymem status` and `kymem doctor` never create directories, write files, or start background daemons.
-- **No private data in the product repository**: Personal profiles, host paths, credentials, and private project names remain strictly outside the KyMem repository.
+- **No cloud-hosted memory backend**: Personal context stays on the local filesystem.
+- **No silent Markdown mutation**: Neither recall, lifecycle statistics, archive candidate reporting, nor MCP tools modify original Markdown files.
+- **No private data in the product repository**: Personal profiles, host paths, credentials, and private project identifiers stay strictly outside this repository.

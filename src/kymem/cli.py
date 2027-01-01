@@ -128,6 +128,18 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Output format: markdown (default) or json.",
     )
 
+    # mcp
+    mcp_parser = subparsers.add_parser(
+        "mcp",
+        help="Run the read-only local MCP stdio server (JSON-RPC 2.0).",
+    )
+    _add_config_option(mcp_parser)
+    mcp_parser.add_argument(
+        "--log-file",
+        default=None,
+        help="Optional log file path for MCP diagnostics (defaults to stderr; never stdout).",
+    )
+
     # eval
     eval_parser = subparsers.add_parser(
         "eval",
@@ -589,6 +601,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             )
         return 0
+
+    if args.command == "mcp":
+        from kymem.mcp import run_mcp_stdio
+
+        log_path = Path(args.log_file).expanduser() if args.log_file else None
+        return run_mcp_stdio(config, log_file=log_path)
 
     if args.command == "eval":
         from kymem.recall.eval import format_eval_report, run_eval
