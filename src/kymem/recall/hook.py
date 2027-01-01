@@ -334,7 +334,10 @@ class RecallEngine:
                         snippet=snippet,
                     )
                 )
-        else:
+
+        if not results:
+            if bge_resp is not None:
+                backend = "bge+lexical"
             lex_hits = self._lexical_fallback(
                 query,
                 project_slug=project_slug,
