@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kymem"
+version = "0.1.0"
+description = "Local-first Markdown context & hybrid-recall engine for personal AI agents"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+kymem = "kymem.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/kyrie21z/KyMem"
+Repository = "https://github.com/kyrie21z/KyMem"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
