@@ -73,6 +73,15 @@ class RecallConfig:
     snippet_label: str = ""
     idle_ttl_ms: int = 300_000
     stat_check_interval_ms: int = 1_500
+    rrf_k: int = 60
+    rrf_weight_vector: float = 1.0
+    rrf_weight_lexical: float = 0.85
+    rrf_weight_signature: float = 1.6
+    rrf_min_score: float = 0.012
+    vector_solo_min_score: float = 0.58
+    mmr_lambda: float = 0.7
+    mmr_dup_threshold: float = 0.85
+    max_snippet_chars: int = 350
 
 
 @dataclass(frozen=True, slots=True)
@@ -815,6 +824,84 @@ def _parse_recall_config(
     ) or None
     extra_skip_prefixes = _read_str_list(recall_section, "extra_skip_prefixes", "recall")
 
+    file_rrf_k = _read_optional_int(recall_section, "rrf_k", "recall", minimum=1)
+    rrf_k = _parse_int_env(
+        env,
+        ("KYMEM_RECALL_RRF_K",),
+        60 if file_rrf_k is None else file_rrf_k,
+        minimum=1,
+    )
+    file_w_vec = _read_optional_float(recall_section, "rrf_weight_vector", "recall", minimum=0.0)
+    rrf_weight_vector = _parse_float_env(
+        env,
+        ("KYMEM_RECALL_RRF_WEIGHT_VECTOR",),
+        1.0 if file_w_vec is None else file_w_vec,
+        minimum=0.0,
+    )
+    file_w_lex = _read_optional_float(recall_section, "rrf_weight_lexical", "recall", minimum=0.0)
+    rrf_weight_lexical = _parse_float_env(
+        env,
+        ("KYMEM_RECALL_RRF_WEIGHT_LEXICAL",),
+        0.85 if file_w_lex is None else file_w_lex,
+        minimum=0.0,
+    )
+    file_w_sig = _read_optional_float(
+        recall_section, "rrf_weight_signature", "recall", minimum=0.0
+    )
+    rrf_weight_signature = _parse_float_env(
+        env,
+        ("KYMEM_RECALL_RRF_WEIGHT_SIGNATURE",),
+        1.6 if file_w_sig is None else file_w_sig,
+        minimum=0.0,
+    )
+    file_rrf_min = _read_optional_float(recall_section, "rrf_min_score", "recall", minimum=0.0)
+    rrf_min_score = _parse_float_env(
+        env,
+        ("KYMEM_RECALL_RRF_MIN_SCORE",),
+        0.012 if file_rrf_min is None else file_rrf_min,
+        minimum=0.0,
+    )
+    file_vec_solo = _read_optional_float(
+        recall_section, "vector_solo_min_score", "recall", minimum=0.0
+    )
+    vector_solo_min_score = _parse_float_env(
+        env,
+        ("KYMEM_RECALL_VECTOR_SOLO_MIN_SCORE",),
+        0.58 if file_vec_solo is None else file_vec_solo,
+        minimum=0.0,
+    )
+    if vector_solo_min_score > 1.0:
+        raise ConfigError("recall.vector_solo_min_score must be <= 1.0")
+    file_mmr_lambda = _read_optional_float(recall_section, "mmr_lambda", "recall", minimum=0.0)
+    mmr_lambda = _parse_float_env(
+        env,
+        ("KYMEM_RECALL_MMR_LAMBDA",),
+        0.7 if file_mmr_lambda is None else file_mmr_lambda,
+        minimum=0.0,
+    )
+    if mmr_lambda > 1.0:
+        raise ConfigError("recall.mmr_lambda must be <= 1.0")
+
+    file_mmr_dup = _read_optional_float(recall_section, "mmr_dup_threshold", "recall", minimum=0.0)
+    mmr_dup_threshold = _parse_float_env(
+        env,
+        ("KYMEM_RECALL_MMR_DUP_THRESHOLD",),
+        0.85 if file_mmr_dup is None else file_mmr_dup,
+        minimum=0.0,
+    )
+    if mmr_dup_threshold > 1.0:
+        raise ConfigError("recall.mmr_dup_threshold must be <= 1.0")
+
+    file_max_snippet = _read_optional_int(
+        recall_section, "max_snippet_chars", "recall", minimum=40
+    )
+    max_snippet_chars = _parse_int_env(
+        env,
+        ("KYMEM_RECALL_MAX_SNIPPET_CHARS",),
+        350 if file_max_snippet is None else file_max_snippet,
+        minimum=40,
+    )
+
     return RecallConfig(
         enabled=enabled,
         cache_root=cache_root,
@@ -849,6 +936,15 @@ def _parse_recall_config(
         snippet_label=snippet_label,
         idle_ttl_ms=idle_ttl_ms,
         stat_check_interval_ms=stat_check_interval_ms,
+        rrf_k=rrf_k,
+        rrf_weight_vector=rrf_weight_vector,
+        rrf_weight_lexical=rrf_weight_lexical,
+        rrf_weight_signature=rrf_weight_signature,
+        rrf_min_score=rrf_min_score,
+        vector_solo_min_score=vector_solo_min_score,
+        mmr_lambda=mmr_lambda,
+        mmr_dup_threshold=mmr_dup_threshold,
+        max_snippet_chars=max_snippet_chars,
     )
 
 

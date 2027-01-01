@@ -13,12 +13,18 @@ from typing import Any, Literal, TextIO
 
 from kymem.config import KyMemConfig, load_config
 from kymem.recall.bge_client import query_bge_daemon
+from kymem.recall.corpus import CorpusDocument, load_corpus_documents
+from kymem.recall.fusion import (
+    ChannelCandidate,
+    FusedCandidate,
+    fuse_rrf,
+    select_mmr,
+)
 from kymem.recall.lexical import (
-    LexicalHit,
+    is_system_noise,
     is_trivial_input,
     parse_index_entries,
-    resolve_exact_ids,
-    search_index_lexical,
+    search_bm25,
 )
 from kymem.recall.preview import (
     INLINE_TOTAL_MAX_CHARS,
@@ -29,6 +35,7 @@ from kymem.recall.preview import (
     load_active_state,
     load_user_profile,
 )
+from kymem.recall.signature import search_signatures
 from kymem.recall.state import (
     load_session_state,
     log_hook_event,
@@ -54,9 +61,12 @@ class SearchHit:
     tag: str
     high_confidence: bool = False
     snippet: str = ""
+    channels: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        data["channels"] = list(self.channels)
+        return data
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,40 +223,162 @@ class RecallEngine:
                             additions.append(found)
         return candidates + additions
 
-    def _lexical_fallback(
+    def _retrieve_hybrid(
         self,
         query: str,
         *,
         project_slug: str | None,
-        limit_per_kind: int = 2,
-        require_min_match: bool = True,
-    ) -> list[LexicalHit]:
-        hits: list[LexicalHit] = []
-        hits.extend(
-            search_index_lexical(
-                self.recall.lessons_dir / "INDEX.md",
-                kind="lesson",
-                query=query,
-                project_slug=project_slug,
-                limit=limit_per_kind,
-                stop_at_retired=True,
-                tag_label="local-lesson",
-                require_min_match=require_min_match,
+        limit: int,
+        lexical_only: bool = False,
+        allow_spawn: bool = True,
+        require_min_lexical_match: bool = True,
+    ) -> tuple[str, list[FusedCandidate]]:
+        """Run three-channel recall (signature + vector + BM25 lexical) with RRF and MMR."""
+        docs = load_corpus_documents(self.recall)
+        docs_by_key: dict[str, CorpusDocument] = {doc.key: doc for doc in docs}
+        docs_by_id: dict[str, CorpusDocument] = {doc.entry_id: doc for doc in docs}
+        pool_limit = max(6, limit * 3)
+
+        # Channel 1: exact knowledge IDs + verbatim error/code/hardware signatures.
+        sig_hits = search_signatures(query, docs, self.recall, limit=pool_limit)
+        sig_candidates: list[ChannelCandidate] = []
+        for rank, sig in enumerate(sig_hits, start=1):
+            doc = docs_by_key.get(sig.key) or docs_by_id.get(sig.entry_id)
+            sig_candidates.append(
+                ChannelCandidate(
+                    entry_id=sig.entry_id,
+                    kind=sig.kind,
+                    key=sig.key,
+                    title=sig.title,
+                    target=sig.target,
+                    channel="signature",
+                    rank=rank,
+                    raw_score=sig.score,
+                    high_confidence=True,
+                    exact_id=sig.exact_id,
+                    inline=sig.inline,
+                    allow_refresh=sig.allow_refresh,
+                    text_for_mmr=doc.mmr_text if doc is not None else f"{sig.entry_id} {sig.title}",
+                    tag_hint="exact-id" if sig.exact_id else "signature",
+                )
             )
+
+        # Channel 2: lightweight in-memory BM25 (code identifiers + CJK 2-grams).
+        lex_hits = search_bm25(
+            query,
+            docs,
+            project_slug=project_slug,
+            limit=pool_limit,
+            require_min_match=require_min_lexical_match,
         )
-        hits.extend(
-            search_index_lexical(
-                self.recall.references_dir / "INDEX.md",
-                kind="ref",
-                query=query,
-                project_slug=project_slug,
-                limit=limit_per_kind,
-                stop_at_retired=False,
-                tag_label="local-ref",
-                require_min_match=require_min_match,
+        lex_candidates: list[ChannelCandidate] = []
+        for rank, lex in enumerate(lex_hits, start=1):
+            doc = docs_by_key.get(lex.key) or docs_by_id.get(lex.entry_id)
+            lex_candidates.append(
+                ChannelCandidate(
+                    entry_id=lex.entry_id,
+                    kind=lex.kind,
+                    key=lex.key,
+                    title=lex.title,
+                    target=lex.target,
+                    channel="lexical",
+                    rank=rank,
+                    raw_score=lex.score,
+                    high_confidence=False,
+                    exact_id=False,
+                    inline=lex.inline,
+                    allow_refresh=False,
+                    text_for_mmr=doc.mmr_text if doc is not None else f"{lex.entry_id} {lex.title}",
+                    tag_hint=lex.tag,
+                )
             )
+
+        # Channel 3: BGE UDS semantic vector daemon.
+        bge_resp = None
+        vec_candidates: list[ChannelCandidate] = []
+        if not lexical_only and self.recall.enabled:
+            bge_resp = query_bge_daemon(
+                self.config,
+                query,
+                project_slug=project_slug,
+                top_k=max(limit * 2, 6),
+                allow_spawn=allow_spawn,
+            )
+
+        if bge_resp is not None:
+            for rank, raw_hit in enumerate(bge_resp.get("hits", []), start=1):
+                if not isinstance(raw_hit, dict):
+                    continue
+                entry_id = str(raw_hit.get("id") or "")
+                kind = str(raw_hit.get("kind") or "lesson")
+                key = str(raw_hit.get("key") or f"{kind}:{entry_id}")
+                title = str(raw_hit.get("title") or entry_id)
+                target = Path(str(raw_hit.get("target") or ""))
+                score = float(raw_hit.get("score") or 0.0)
+                high_conf = bool(raw_hit.get("high_confidence", False))
+                doc = docs_by_key.get(key) or docs_by_id.get(entry_id)
+                mmr_text = doc.mmr_text if doc is not None else f"{entry_id} {title}"
+                vec_candidates.append(
+                    ChannelCandidate(
+                        entry_id=entry_id,
+                        kind=kind,
+                        key=key,
+                        title=title,
+                        target=target,
+                        channel="vector",
+                        rank=rank,
+                        raw_score=score,
+                        high_confidence=high_conf,
+                        exact_id=False,
+                        inline=True,
+                        allow_refresh=high_conf,
+                        text_for_mmr=mmr_text,
+                        tag_hint=f"bge:{score:.2f}",
+                    )
+                )
+
+        fused = fuse_rrf(
+            {
+                "signature": sig_candidates,
+                "vector": vec_candidates,
+                "lexical": lex_candidates,
+            },
+            k=self.recall.rrf_k,
+            weights={
+                "signature": self.recall.rrf_weight_signature,
+                "vector": self.recall.rrf_weight_vector,
+                "lexical": self.recall.rrf_weight_lexical,
+            },
+            min_score=self.recall.rrf_min_score,
+            vector_solo_min_raw=self.recall.vector_solo_min_score,
         )
-        return hits
+        selected = select_mmr(
+            fused,
+            limit=max(1, limit),
+            lambda_param=self.recall.mmr_lambda,
+            dup_threshold=self.recall.mmr_dup_threshold,
+        )
+
+        if bge_resp is None:
+            backend = "lexical"
+        elif vec_candidates and (lex_candidates or sig_candidates):
+            backend = "hybrid"
+        elif vec_candidates:
+            backend = "bge"
+        elif lex_candidates or sig_candidates:
+            backend = "bge+lexical"
+        else:
+            backend = "bge"
+
+        return backend, selected
+
+    def _snippet_max_chars(self, kind: str, *, remaining: int | None = None) -> int:
+        base = max(40, self.recall.max_snippet_chars)
+        if kind != "lesson" and base == 350:
+            base = 450
+        if remaining is None:
+            return base
+        return min(remaining, base)
 
     def search(
         self,
@@ -256,121 +388,63 @@ class RecallEngine:
         top_k: int | None = None,
         lexical_only: bool = False,
         allow_spawn: bool = True,
+        apply_skip_filter: bool = False,
     ) -> SearchResponse:
-        """Run hybrid recall (exact IDs -> BGE UDS daemon -> lexical INDEX fallback)."""
+        """Run unified three-channel hybrid recall with RRF fusion and MMR deduplication."""
         started = time.perf_counter()
-        resolved_top_k = top_k if top_k is not None else self.recall.top_k
+        resolved_top_k = max(1, top_k if top_k is not None else self.recall.top_k)
+
+        if (
+            (apply_skip_filter and is_trivial_input(query, extra_skip_prefixes=self.recall.extra_skip_prefixes))
+            or is_system_noise(query, extra_skip_prefixes=self.recall.extra_skip_prefixes)
+        ):
+            latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+            return SearchResponse(
+                query=query,
+                backend="skipped",
+                latency_ms=latency_ms,
+                hits=(),
+            )
+
+        backend, fused_hits = self._retrieve_hybrid(
+            query,
+            project_slug=project_slug,
+            limit=resolved_top_k,
+            lexical_only=lexical_only,
+            allow_spawn=allow_spawn,
+            require_min_lexical_match=True,
+        )
+
         results: list[SearchHit] = []
-        seen_keys: set[str] = set()
-        seen_ids: set[str] = set()
-
-        def _append_hit(hit: SearchHit) -> None:
-            if hit.key in seen_keys or hit.entry_id in seen_ids:
-                return
-            seen_keys.add(hit.key)
-            seen_ids.add(hit.entry_id)
-            results.append(hit)
-
-        for exact in resolve_exact_ids(query, self.recall):
+        for item in fused_hits:
             snippet = extract_inline_snippet(
-                exact.entry_id,
-                exact.kind,
-                exact.target,
+                item.entry_id,
+                item.kind,
+                item.target,
                 triggers_path=self.recall.triggers_path,
+                max_chars=self._snippet_max_chars(item.kind),
             )
-            _append_hit(
+            results.append(
                 SearchHit(
-                    entry_id=exact.entry_id,
-                    kind=exact.kind,
-                    key=exact.key,
-                    title=exact.title,
-                    target=str(exact.target),
-                    score=exact.score,
-                    tag=exact.tag,
-                    high_confidence=True,
+                    entry_id=item.entry_id,
+                    kind=item.kind,
+                    key=item.key,
+                    title=item.title,
+                    target=str(item.target),
+                    score=item.rrf_score,
+                    tag=item.tag,
+                    high_confidence=item.high_confidence,
                     snippet=snippet,
+                    channels=item.channels,
                 )
             )
-
-        backend = "lexical"
-        bge_resp = None
-        if not lexical_only and self.recall.enabled:
-            bge_resp = query_bge_daemon(
-                self.config,
-                query,
-                project_slug=project_slug,
-                top_k=resolved_top_k,
-                allow_spawn=allow_spawn,
-            )
-
-        if bge_resp is not None:
-            backend = "bge"
-            for raw_hit in bge_resp.get("hits", []):
-                if not isinstance(raw_hit, dict):
-                    continue
-                entry_id = str(raw_hit.get("id") or "")
-                kind = str(raw_hit.get("kind") or "lesson")
-                key = str(raw_hit.get("key") or f"{kind}:{entry_id}")
-                title = str(raw_hit.get("title") or entry_id)
-                target = str(raw_hit.get("target") or "")
-                score = float(raw_hit.get("score") or 0.0)
-                high_conf = bool(raw_hit.get("high_confidence", False))
-                snippet = extract_inline_snippet(
-                    entry_id,
-                    kind,
-                    Path(target),
-                    triggers_path=self.recall.triggers_path,
-                )
-                _append_hit(
-                    SearchHit(
-                        entry_id=entry_id,
-                        kind=kind,
-                        key=key,
-                        title=title,
-                        target=target,
-                        score=score,
-                        tag=f"bge:{score:.2f}",
-                        high_confidence=high_conf,
-                        snippet=snippet,
-                    )
-                )
-
-        if not results:
-            if bge_resp is not None:
-                backend = "bge+lexical"
-            lex_hits = self._lexical_fallback(
-                query,
-                project_slug=project_slug,
-                limit_per_kind=max(2, resolved_top_k),
-                require_min_match=False,
-            )
-            for lex in lex_hits:
-                snippet = extract_inline_snippet(
-                    lex.entry_id,
-                    lex.kind,
-                    lex.target,
-                    triggers_path=self.recall.triggers_path,
-                )
-                _append_hit(
-                    SearchHit(
-                        entry_id=lex.entry_id,
-                        kind=lex.kind,
-                        key=lex.key,
-                        title=lex.title,
-                        target=str(lex.target),
-                        score=lex.score,
-                        tag=lex.tag,
-                        high_confidence=False,
-                        snippet=snippet,
-                    )
-                )
 
         latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
         return SearchResponse(
             query=query,
             backend=backend,
             latency_ms=latency_ms,
-            hits=tuple(results[: max(1, resolved_top_k + 1)]),
+            hits=tuple(results),
         )
 
     def handle_session_start(self, payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -588,78 +662,39 @@ class RecallEngine:
         recall_turn = int(state.get("recall_turn") or 0) + 1
         state["recall_turn"] = recall_turn
 
+        backend, fused_hits = self._retrieve_hybrid(
+            user_input,
+            project_slug=project_slug,
+            limit=max(MAX_RESULTS, self.recall.top_k),
+            lexical_only=False,
+            allow_spawn=True,
+            require_min_lexical_match=True,
+        )
+
+        raw_candidates: list[_Candidate] = [
+            _Candidate(
+                entry_id=item.entry_id,
+                kind=item.kind,
+                key=item.key,
+                title=item.title,
+                target=item.target,
+                tag=item.tag,
+                inline=item.inline,
+                allow_refresh=item.allow_refresh,
+            )
+            for item in fused_hits
+        ]
+
         candidates: list[_Candidate] = []
         seen_keys: set[str] = set()
         seen_ids: set[str] = set()
-
-        def _add_candidate(cand: _Candidate) -> None:
+        for cand in self._expand_paired_entries(raw_candidates):
             entry_id = cand.key.split(":", 1)[1] if ":" in cand.key else cand.entry_id
             if cand.key in seen_keys or entry_id in seen_ids:
-                return
+                continue
             seen_keys.add(cand.key)
             seen_ids.add(entry_id)
             candidates.append(cand)
-
-        for exact in resolve_exact_ids(user_input, self.recall):
-            _add_candidate(
-                _Candidate(
-                    entry_id=exact.entry_id,
-                    kind=exact.kind,
-                    key=exact.key,
-                    title=exact.title,
-                    target=exact.target,
-                    tag=exact.tag,
-                    inline=exact.inline,
-                    allow_refresh=True,
-                )
-            )
-
-        bge_resp = query_bge_daemon(
-            self.config,
-            user_input,
-            project_slug=project_slug,
-            top_k=self.recall.top_k,
-        )
-        if bge_resp is not None:
-            bge_cands: list[_Candidate] = []
-            for raw_hit in bge_resp.get("hits", []):
-                if not isinstance(raw_hit, dict):
-                    continue
-                entry_id = str(raw_hit.get("id") or "")
-                kind = str(raw_hit.get("kind") or "lesson")
-                key = str(raw_hit.get("key") or f"{kind}:{entry_id}")
-                title = str(raw_hit.get("title") or entry_id)
-                target = Path(str(raw_hit.get("target") or ""))
-                score = float(raw_hit.get("score") or 0.0)
-                high_conf = bool(raw_hit.get("high_confidence", False))
-                bge_cands.append(
-                    _Candidate(
-                        entry_id=entry_id,
-                        kind=kind,
-                        key=key,
-                        title=title,
-                        target=target,
-                        tag=f"bge:{score:.2f}",
-                        inline=True,
-                        allow_refresh=high_conf,
-                    )
-                )
-            for cand in self._expand_paired_entries(bge_cands):
-                _add_candidate(cand)
-        else:
-            for lex in self._lexical_fallback(user_input, project_slug=project_slug):
-                _add_candidate(
-                    _Candidate(
-                        entry_id=lex.entry_id,
-                        kind=lex.kind,
-                        key=lex.key,
-                        title=lex.title,
-                        target=lex.target,
-                        tag=lex.tag,
-                        inline=lex.inline,
-                        allow_refresh=False,
-                    )
-                )
 
         # Optional per-project live-state guard (configured via recall.live_state_guards).
         guard_cand: _Candidate | None = None
@@ -711,7 +746,7 @@ class RecallEngine:
             if client == "codex"
             else "[KB PreInvocation Hook] 命中的高置信规范与知识（已内联核心红线，需完整细节时用 `read_file` 核对原文）："
         )
-        lines = [header]
+        lines = ["<kymem_recall_context>", header]
         inline_used = 0
         for cand in selected:
             injected_keys[cand.key] = recall_turn
@@ -724,11 +759,12 @@ class RecallEngine:
                         cand.kind,
                         cand.target,
                         triggers_path=self.recall.triggers_path,
-                        max_chars=min(remaining, 350 if cand.kind == "lesson" else 450),
+                        max_chars=self._snippet_max_chars(cand.kind, remaining=remaining),
                     )
                     if snippet:
                         lines.append(f"  > {snippet}")
                         inline_used += len(snippet)
+        lines.append("</kymem_recall_context>")
 
         state["injected_keys"] = injected_keys
         state["refreshed_keys"] = sorted(refreshed_keys)
@@ -738,7 +774,7 @@ class RecallEngine:
             client=client,
             project=project_slug or "none",
             hits=len(selected),
-            backend="bge" if bge_resp is not None else "lexical",
+            backend=backend,
         )
         return "\n".join(lines)
 

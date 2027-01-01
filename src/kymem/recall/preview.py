@@ -263,6 +263,26 @@ def _load_inline_rules(triggers_path: Path) -> dict[str, str]:
     return rules
 
 
+_CONTEXT_BOUNDARY_RE = re.compile(
+    r"</?kymem_recall_context[^>]*>",
+    flags=re.IGNORECASE,
+)
+
+
+def sanitize_inline_snippet(text: str, *, max_chars: int) -> str:
+    """Normalize whitespace, strip boundary breakout markers, and cap snippet length."""
+    cleaned = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", " ", text)
+    while True:
+        next_cleaned = _CONTEXT_BOUNDARY_RE.sub("", cleaned)
+        if next_cleaned == cleaned:
+            break
+        cleaned = next_cleaned
+    normalized = " ".join(cleaned.split())
+    if not normalized:
+        return ""
+    return _compact_line(normalized, max_chars)
+
+
 def extract_inline_snippet(
     entry_id: str,
     kind: str,
@@ -277,7 +297,7 @@ def extract_inline_snippet(
     if triggers_path is not None:
         rules = _load_inline_rules(triggers_path)
         if entry_id in rules:
-            return _compact_line(rules[entry_id], limit)
+            return sanitize_inline_snippet(rules[entry_id], max_chars=limit)
 
     if not target_path.is_file():
         return ""
@@ -323,10 +343,7 @@ def extract_inline_snippet(
         ][:4]
         extracted = " ".join(fallback_lines)
 
-    normalized = " ".join(extracted.split())
-    if not normalized:
-        return ""
-    return _compact_line(normalized, limit)
+    return sanitize_inline_snippet(extracted, max_chars=limit)
 
 
 def load_active_state(

@@ -1,0 +1,506 @@
+{
+  "name": "kymem-synthetic-hybrid-eval-v1",
+  "description": "Fully synthetic, privacy-clean bilingual engineering benchmark for KyMem hybrid recall (BGE + BM25 CJK 2-gram + verbatim signatures + RRF + MMR).",
+  "corpus": [
+    {
+      "id": "L-20260101-proxy-systemd-env",
+      "kind": "lesson",
+      "section": "Infra",
+      "title": "systemd 后台服务需要显式配置代理环境变量，避免依赖交互终端",
+      "tags": ["systemd", "proxy", "infra"],
+      "body": "## Lesson\nsystemd 用户服务不继承交互终端中的 HTTP_PROXY 和 HTTPS_PROXY 变量。终端成功但后台失败时，需在 unit 文件中显式设置代理地址与 NO_PROXY，并执行 daemon-reload 后再重启服务。"
+    },
+    {
+      "id": "L-20260102-libgl-headless-opencv",
+      "kind": "lesson",
+      "section": "Runtime",
+      "title": "无头 Linux 容器缺少 libGL.so.1 导致图像库 ImportError 排查",
+      "tags": ["opencv", "linux", "container"],
+      "body": "## Lesson\n无头服务器或最小容器镜像运行图像库时若出现 ImportError: libGL.so.1: cannot open shared object file，优先安装 libgl1 与 libglib2.0-0 或切换至 opencv-python-headless。"
+    },
+    {
+      "id": "L-20260103-http-429-backoff",
+      "kind": "lesson",
+      "section": "Networking",
+      "title": "外部接口限流返回 HTTP 429 时必须使用带抖动的指数退避重试",
+      "tags": ["http", "ratelimit", "retry"],
+      "body": "## Lesson\n调用第三方接口遇到状态码 429 或 TooManyRequestsError 时，禁止紧密循环重试。优先解析响应头 Retry-After，并叠加指数退避与随机抖动，防止雪崩式封禁。"
+    },
+    {
+      "id": "L-20260104-socket-econnrefused",
+      "kind": "lesson",
+      "section": "Networking",
+      "title": "本地端口未监听触发 ECONNREFUSED 时的分层排查步骤",
+      "tags": ["socket", "network", "debug"],
+      "body": "## Lesson\n客户端报 ECONNREFUSED 时先核对目标进程是否存活、监听地址是否为 127.0.0.1 而非仅 IPv6，并用 ss -tlnp 确认端口绑定状态。"
+    },
+    {
+      "id": "L-20260105-cuda-oom-grad-accum",
+      "kind": "lesson",
+      "section": "ML",
+      "title": "GPU 训练显存溢出 CUDAOutOfMemoryError 的显存预算与梯度累积策略",
+      "tags": ["cuda", "gpu", "training"],
+      "body": "## Lesson\n出现 CUDAOutOfMemoryError 时先用 CUDA_VISIBLE_DEVICES 确认独立卡号，再调小 --batch-size 并开启梯度累积与混合精度，避免盲目重启任务。"
+    },
+    {
+      "id": "L-20260106-git-ff-only-pull",
+      "kind": "lesson",
+      "section": "Git",
+      "title": "主干分支拉取必须使用 --ff-only 防止产生脏合并提交",
+      "tags": ["git", "workflow", "branch"],
+      "body": "## Lesson\n在本地主分支同步远端更新时一律执行 git pull --ff-only origin main；若本地已偏离，先查状态并变基或新建特性分支，禁止静默 merge commit。"
+    },
+    {
+      "id": "L-20260107-redis-cache-stampede",
+      "kind": "lesson",
+      "section": "Backend",
+      "title": "高并发场景防止热点缓存击穿与雪崩的单飞锁方案",
+      "tags": ["cache", "redis", "concurrency"],
+      "body": "## Lesson\n热点键集中过期会引发缓存击穿并压垮下游数据库。通过 singleflight 单飞合并回源请求，并为缓存 TTL 增加随机过期抖动来防止雪崩。"
+    },
+    {
+      "id": "L-20260108-tls-cert-verify-failed",
+      "kind": "lesson",
+      "section": "Networking",
+      "title": "企业代理链路下 TLS 证书链校验失败 SSLError 处理规范",
+      "tags": ["tls", "ssl", "proxy"],
+      "body": "## Lesson\n遇到 SSLError 与 CERT_VERIFY_FAILED 时禁止直接关闭 verify=False；应将根证书链导出并配置到 REQUESTS_CA_BUNDLE 或 SSL_CERT_FILE 环境变量。"
+    },
+    {
+      "id": "L-20260109-pci-gpu-passthrough",
+      "kind": "lesson",
+      "section": "Infra",
+      "title": "虚拟化环境 PCI 硬件直通绑定设备 ID 10de:27b8 到 vfio-pci",
+      "tags": ["pci", "vfio", "virtualization"],
+      "body": "## Lesson\n配置宿主机 GPU 直通前先用 lspci -nn 确认目标硬件 ID（如 10de:27b8），在内核参数中将其早期绑定到 vfio-pci 并屏蔽开源驱动抢占。"
+    },
+    {
+      "id": "L-20260110-sqlite-wal-busy",
+      "kind": "lesson",
+      "section": "Storage",
+      "title": "SQLite 多连接并发写入触发 OperationalError 锁冲突优化",
+      "tags": ["sqlite", "database", "wal"],
+      "body": "## Lesson\n并发写入出现 database is locked 或 OperationalError 时，启用 PRAGMA journal_mode=WAL 并设置合理的 busy_timeout，同时缩短写事务持有时间。"
+    },
+    {
+      "id": "L-20260111-docker-buildkit-cache",
+      "kind": "lesson",
+      "section": "Infra",
+      "title": "容器构建开启 DOCKER_BUILDKIT 缓存复用与 --no-cache-dir 体积瘦身",
+      "tags": ["docker", "build", "container"],
+      "body": "## Lesson\n镜像层缓存频繁失效且体积膨胀时，启用 DOCKER_BUILDKIT=1 并将依赖清单单独前置 COPY，安装 Python 依赖时加上 --no-cache-dir 减少冗余层。"
+    },
+    {
+      "id": "L-20260112-pytest-tmp-isolation",
+      "kind": "lesson",
+      "section": "Testing",
+      "title": "单元测试使用 tmp_path 与 monkeypatch 实现文件系统与环境变量隔离",
+      "tags": ["pytest", "testing", "isolation"],
+      "body": "## Lesson\n编写自动化单元测试时必须通过 tmp_path 隔离临时目录、用 monkeypatch 清理外部环境变量，禁止读取宿主机真实配置文件导致测试漂移。"
+    },
+    {
+      "id": "L-20260113-jwt-clock-skew",
+      "kind": "lesson",
+      "section": "Security",
+      "title": "跨节点令牌验签失败 InvalidSignatureError 与时钟漂移排查",
+      "tags": ["jwt", "auth", "signature"],
+      "body": "## Lesson\n分布式服务偶发令牌验签失败或 InvalidSignatureError 时，除核对公钥轮转版本外，务必检查各节点 NTP 时钟同步与 leeway 容错窗口。"
+    },
+    {
+      "id": "L-20260114-python-venv-path",
+      "kind": "lesson",
+      "section": "Runtime",
+      "title": "虚拟环境依赖冲突与 PYTHONPATH 污染导致 ModuleNotFoundError",
+      "tags": ["python", "venv", "packaging"],
+      "body": "## Lesson\n脚本在虚拟环境中报 ModuleNotFoundError 时，检查 sys.executable、PYTHONPATH 污染以及是否正确执行了可编辑安装 pip install -e。"
+    },
+    {
+      "id": "L-20260115-nginx-502-upstream",
+      "kind": "lesson",
+      "section": "Networking",
+      "title": "反向代理网关报错 502 Bad Gateway 与上游超时参数调优",
+      "tags": ["nginx", "gateway", "upstream"],
+      "body": "## Lesson\n网关返回 HTTP 502 时先核对上游进程是否 OOM 崩溃或连接池耗尽，再按需调整 upstream keepalive 与 proxy_read_timeout。"
+    },
+    {
+      "id": "L-20260116-linux-ulimit-emfile",
+      "kind": "lesson",
+      "section": "Infra",
+      "title": "高并发连接文件描述符耗尽 EMFILE 与 ulimit 上限调整",
+      "tags": ["linux", "fd", "limits"],
+      "body": "## Lesson\n服务高并发下报错 EMFILE: too many open files 时，检查进程当前软硬限制 ulimit -n，并在 systemd 服务配置中显式提高 LimitNOFILE。"
+    },
+    {
+      "id": "L-20260117-webhook-idempotency-key",
+      "kind": "lesson",
+      "section": "Backend",
+      "title": "异步回调接口重复推送的幂等键设计与状态去重",
+      "tags": ["webhook", "idempotency", "api"],
+      "body": "## Lesson\n外部异步回调存在至少一次投递语义，必须要求调用方携带 Idempotency-Key 并在服务端落库做唯一约束去重，保证重复推送幂等安全。"
+    },
+    {
+      "id": "L-20260118-chmod-ssh-key-eacces",
+      "kind": "lesson",
+      "section": "Security",
+      "title": "私钥文件权限过宽触发认证拒绝与 EACCES 权限修复",
+      "tags": ["ssh", "permissions", "security"],
+      "body": "## Lesson\n客户端因私钥文件权限过宽拒绝连接或出现 EACCES 时，将私钥权限收敛为 chmod 600，配置目录收敛为 chmod 700。"
+    },
+    {
+      "id": "L-20250101-retired-proxy",
+      "kind": "lesson",
+      "section": "Retired",
+      "retired": true,
+      "title": "已废弃的旧版静态代理环境变量脚本",
+      "tags": ["proxy", "systemd", "legacy"],
+      "body": "## Lesson\n旧版废弃代理配置记录，不应再被召回。"
+    },
+    {
+      "id": "L-20250102-retired-cache",
+      "kind": "lesson",
+      "section": "Retired",
+      "retired": true,
+      "title": "已废弃的本地进程内存缓存临时方案",
+      "tags": ["cache", "legacy"],
+      "body": "## Lesson\n旧版废弃缓存方案，不应再被召回。"
+    },
+    {
+      "id": "C-api-error-codes",
+      "kind": "ref",
+      "section": "Standards",
+      "title": "通用 API 错误状态码与退避重试标准参考卡片",
+      "tags": ["api", "http", "retry"],
+      "body": "## Summary\n定义 429、502、503、504 等可重试错误码的退避阶梯、幂等约束与熔断阈值。"
+    },
+    {
+      "id": "C-git-branch-hygiene",
+      "kind": "ref",
+      "section": "Standards",
+      "title": "Git 分支隔离、1 Issue 对应 1 PR 与提交卫生规范",
+      "tags": ["git", "pr", "standards"],
+      "body": "## Summary\n强制特性分支开发、快进拉取 --ff-only、PR 绑定 Issue 编号并在合入前完成 CI 验证。"
+    },
+    {
+      "id": "C-observability-metrics",
+      "kind": "ref",
+      "section": "Standards",
+      "title": "服务延迟分位数 P50 P95 与检索召回评测指标规范",
+      "tags": ["metrics", "latency", "eval"],
+      "body": "## Summary\n延迟监控以 P50 与 P95 为核心指标，检索系统离线评测需同时汇报 R@1、R@3、MRR 与负样本误召回 FP。"
+    },
+    {
+      "id": "C-security-secrets",
+      "kind": "ref",
+      "section": "Standards",
+      "title": "密钥隔离与 privacy_check.py 零敏感信息入仓规范",
+      "tags": ["security", "privacy", "secrets"],
+      "body": "## Summary\n所有仓库提交前必须运行 privacy_check.py 确保零个人路径、零私密令牌、零真实凭据泄露，敏感配置仅存于本地环境变量或 .env。"
+    },
+    {
+      "id": "C-encoding-cjk",
+      "kind": "ref",
+      "section": "Standards",
+      "title": "中文 UTF-8 编码与 CJK 2-gram 词法检索处理规范",
+      "tags": ["cjk", "encoding", "search"],
+      "body": "## Summary\n统一采用 UTF-8 读写文本，中文短词与复合词检索使用 CJK 2-gram 切分配合停用词过滤提升召回率。"
+    },
+    {
+      "id": "C-linux-service-debug",
+      "kind": "ref",
+      "section": "Standards",
+      "title": "Linux 守护进程日志 journalctl 与 SIGTERM SIGKILL 信号排查指南",
+      "tags": ["linux", "daemon", "signals"],
+      "body": "## Summary\n排查守护进程异常退出时先查看 journalctl 日志，区分优雅停机 SIGTERM 与强制终止 SIGKILL 或 OOM_KILLED。"
+    }
+  ],
+  "queries": [
+    {
+      "id": "q-cn-01",
+      "category": "cn_natural",
+      "query": "后台服务启动后无法走代理上网怎么排查",
+      "expected_ids": ["L-20260101-proxy-systemd-env"]
+    },
+    {
+      "id": "q-cn-02",
+      "category": "cn_natural",
+      "query": "无头容器里运行图像库导入失败怎么解决",
+      "expected_ids": ["L-20260102-libgl-headless-opencv"]
+    },
+    {
+      "id": "q-cn-03",
+      "category": "cn_natural",
+      "query": "高并发场景下热点缓存击穿导致雪崩怎么防",
+      "expected_ids": ["L-20260107-redis-cache-stampede"]
+    },
+    {
+      "id": "q-cn-04",
+      "category": "cn_natural",
+      "query": "异步回调接口重复推送如何保证幂等性",
+      "expected_ids": ["L-20260117-webhook-idempotency-key"]
+    },
+    {
+      "id": "q-cn-05",
+      "category": "cn_natural",
+      "query": "数据库连接并发写入锁冲突怎么优化",
+      "expected_ids": ["L-20260110-sqlite-wal-busy"]
+    },
+    {
+      "id": "q-cn-06",
+      "category": "cn_natural",
+      "query": "容器镜像构建体积太大且层缓存失效怎么处理",
+      "expected_ids": ["L-20260111-docker-buildkit-cache"]
+    },
+    {
+      "id": "q-cn-07",
+      "category": "cn_natural",
+      "query": "跨节点令牌验签偶发失败怎么排查时钟问题",
+      "expected_ids": ["L-20260113-jwt-clock-skew"]
+    },
+    {
+      "id": "q-cn-08",
+      "category": "cn_natural",
+      "query": "高并发连接文件描述符耗尽怎么调大上限",
+      "expected_ids": ["L-20260116-linux-ulimit-emfile"]
+    },
+    {
+      "id": "q-sig-01",
+      "category": "error_signature",
+      "query": "ImportError: libGL.so.1: cannot open shared object file",
+      "expected_ids": ["L-20260102-libgl-headless-opencv"]
+    },
+    {
+      "id": "q-sig-02",
+      "category": "error_signature",
+      "query": "HTTP 429 TooManyRequestsError rate limit exceeded",
+      "expected_ids": ["L-20260103-http-429-backoff", "C-api-error-codes"]
+    },
+    {
+      "id": "q-sig-03",
+      "category": "error_signature",
+      "query": "ConnectionError ECONNREFUSED on localhost port",
+      "expected_ids": ["L-20260104-socket-econnrefused"]
+    },
+    {
+      "id": "q-sig-04",
+      "category": "error_signature",
+      "query": "CUDAOutOfMemoryError during training step",
+      "expected_ids": ["L-20260105-cuda-oom-grad-accum"]
+    },
+    {
+      "id": "q-sig-05",
+      "category": "error_signature",
+      "query": "PCI passthrough 10de:27b8 vfio-pci binding",
+      "expected_ids": ["L-20260109-pci-gpu-passthrough"]
+    },
+    {
+      "id": "q-sig-06",
+      "category": "error_signature",
+      "query": "nginx upstream returned 502 Bad Gateway",
+      "expected_ids": ["L-20260115-nginx-502-upstream", "C-api-error-codes"]
+    },
+    {
+      "id": "q-sig-07",
+      "category": "error_signature",
+      "query": "OSError EMFILE too many open files",
+      "expected_ids": ["L-20260116-linux-ulimit-emfile"]
+    },
+    {
+      "id": "q-sig-08",
+      "category": "error_signature",
+      "query": "InvalidSignatureError when verifying token",
+      "expected_ids": ["L-20260113-jwt-clock-skew"]
+    },
+    {
+      "id": "q-code-01",
+      "category": "code_identifier",
+      "query": "git pull --ff-only origin main",
+      "expected_ids": ["L-20260106-git-ff-only-pull", "C-git-branch-hygiene"]
+    },
+    {
+      "id": "q-code-02",
+      "category": "code_identifier",
+      "query": "REQUESTS_CA_BUNDLE SSLError CERT_VERIFY_FAILED",
+      "expected_ids": ["L-20260108-tls-cert-verify-failed"]
+    },
+    {
+      "id": "q-code-03",
+      "category": "code_identifier",
+      "query": "PRAGMA journal_mode=WAL busy_timeout",
+      "expected_ids": ["L-20260110-sqlite-wal-busy"]
+    },
+    {
+      "id": "q-code-04",
+      "category": "code_identifier",
+      "query": "CUDA_VISIBLE_DEVICES --batch-size",
+      "expected_ids": ["L-20260105-cuda-oom-grad-accum"]
+    },
+    {
+      "id": "q-code-05",
+      "category": "code_identifier",
+      "query": "DOCKER_BUILDKIT --no-cache-dir",
+      "expected_ids": ["L-20260111-docker-buildkit-cache"]
+    },
+    {
+      "id": "q-code-06",
+      "category": "code_identifier",
+      "query": "参考 L-20260114-python-venv-path 排查 ModuleNotFoundError",
+      "expected_ids": ["L-20260114-python-venv-path"]
+    },
+    {
+      "id": "q-short-01",
+      "category": "cjk_short",
+      "query": "代理",
+      "expected_ids": ["L-20260101-proxy-systemd-env", "L-20260108-tls-cert-verify-failed", "L-20260115-nginx-502-upstream"]
+    },
+    {
+      "id": "q-short-02",
+      "category": "cjk_short",
+      "query": "缓存",
+      "expected_ids": ["L-20260107-redis-cache-stampede", "L-20260111-docker-buildkit-cache"]
+    },
+    {
+      "id": "q-short-03",
+      "category": "cjk_short",
+      "query": "权限",
+      "expected_ids": ["L-20260118-chmod-ssh-key-eacces"]
+    },
+    {
+      "id": "q-short-04",
+      "category": "cjk_short",
+      "query": "幂等",
+      "expected_ids": ["L-20260117-webhook-idempotency-key", "C-api-error-codes"]
+    },
+    {
+      "id": "q-mix-01",
+      "category": "bilingual_mixed",
+      "query": "systemd 后台服务配置 HTTP_PROXY 和 NO_PROXY 后执行 daemon-reload",
+      "expected_ids": ["L-20260101-proxy-systemd-env"]
+    },
+    {
+      "id": "q-mix-02",
+      "category": "bilingual_mixed",
+      "query": "pytest 使用 tmp_path 和 monkeypatch 隔离测试环境",
+      "expected_ids": ["L-20260112-pytest-tmp-isolation"]
+    },
+    {
+      "id": "q-mix-03",
+      "category": "bilingual_mixed",
+      "query": "私钥文件 chmod 600 解决 EACCES 权限被拒",
+      "expected_ids": ["L-20260118-chmod-ssh-key-eacces"]
+    },
+    {
+      "id": "q-mix-04",
+      "category": "bilingual_mixed",
+      "query": "privacy_check.py 敏感信息零入仓规范",
+      "expected_ids": ["C-security-secrets"]
+    },
+    {
+      "id": "q-sem-01",
+      "category": "semantic_paraphrase",
+      "query": "跑大模型训练显存不够爆掉了怎么办",
+      "expected_ids": ["L-20260105-cuda-oom-grad-accum"]
+    },
+    {
+      "id": "q-sem-02",
+      "category": "semantic_paraphrase",
+      "query": "把代码拉到本地怎么避免多出一条合并记录",
+      "expected_ids": ["L-20260106-git-ff-only-pull", "C-git-branch-hygiene"]
+    },
+    {
+      "id": "q-sem-03",
+      "category": "semantic_paraphrase",
+      "query": "线上程序连不上本机端口怎么查进程有没有起来",
+      "expected_ids": ["L-20260104-socket-econnrefused"]
+    },
+    {
+      "id": "q-sem-04",
+      "category": "semantic_paraphrase",
+      "query": "接口被对方限速打回来了怎么优雅重试",
+      "expected_ids": ["L-20260103-http-429-backoff", "C-api-error-codes"]
+    },
+    {
+      "id": "q-sem-05",
+      "category": "semantic_paraphrase",
+      "query": "热数据瞬间全部失效把库打挂了怎么办",
+      "expected_ids": ["L-20260107-redis-cache-stampede"]
+    },
+    {
+      "id": "q-sem-06",
+      "category": "semantic_paraphrase",
+      "query": "多进程同时写轻量数据库报锁住了怎么改",
+      "expected_ids": ["L-20260110-sqlite-wal-busy"]
+    },
+    {
+      "id": "q-neg-01",
+      "category": "negative_chatter",
+      "query": "今天天气真不错，周末打算去公园野餐散步",
+      "expected_ids": []
+    },
+    {
+      "id": "q-neg-02",
+      "category": "negative_chatter",
+      "query": "帮我写一首关于秋天落叶与晚风的五言绝句",
+      "expected_ids": []
+    },
+    {
+      "id": "q-neg-03",
+      "category": "negative_chatter",
+      "query": "番茄炒蛋先放鸡蛋还是先放番茄味道更好",
+      "expected_ids": []
+    },
+    {
+      "id": "q-neg-04",
+      "category": "negative_chatter",
+      "query": "Write a short poem about ocean waves at sunset",
+      "expected_ids": []
+    },
+    {
+      "id": "q-neg-05",
+      "category": "negative_chatter",
+      "query": "Recommend three classic science fiction novels for a weekend flight",
+      "expected_ids": []
+    },
+    {
+      "id": "q-neg-06",
+      "category": "negative_chatter",
+      "query": "明天下午三点记得提醒我顺路买牛奶和面包",
+      "expected_ids": []
+    },
+    {
+      "id": "q-neg-07",
+      "category": "negative_system",
+      "query": "[T3 Code: the agent in T3 thread abc123 sent this message, not the user.]",
+      "expected_ids": []
+    },
+    {
+      "id": "q-neg-08",
+      "category": "negative_system",
+      "query": "The thread you launched, worker-42, completed with exit code 0.",
+      "expected_ids": []
+    },
+    {
+      "id": "q-neg-09",
+      "category": "negative_system",
+      "query": "Delegated task review-7 finished successfully.",
+      "expected_ids": []
+    },
+    {
+      "id": "q-neg-10",
+      "category": "negative_system",
+      "query": "[交付回执] 任务已完成并合并主干，请查收",
+      "expected_ids": []
+    },
+    {
+      "id": "q-neg-11",
+      "category": "negative_system",
+      "query": "好的，收到谢谢！",
+      "expected_ids": []
+    },
+    {
+      "id": "q-neg-12",
+      "category": "negative_system",
+      "query": "/compact",
+      "expected_ids": []
+    }
+  ]
+}
