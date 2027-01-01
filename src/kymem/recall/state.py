@@ -14,6 +14,7 @@ _SAFE_ID_RE = re.compile(r"[^A-Za-z0-9._-]+")
 MAX_STATE_FILES = 200
 MAX_INJECTED_KEYS = 100
 _COMPACTION_TYPES = frozenset({"CHECKPOINT", "compacted", "context_compacted"})
+_RESERVED_STATE_FILES = frozenset({"hybrid_corpus_cache.json", "lifecycle_stats.json"})
 
 
 def safe_conversation_id(conv_id: str) -> str:
@@ -100,7 +101,11 @@ def save_session_state(state_dir: Path, conv_id: str, state: dict[str, Any]) -> 
         return
 
     try:
-        json_files = [p for p in state_dir.glob("*.json") if p.is_file()]
+        json_files = [
+            p
+            for p in state_dir.glob("*.json")
+            if p.is_file() and p.name not in _RESERVED_STATE_FILES
+        ]
         if len(json_files) > MAX_STATE_FILES:
             json_files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
             for stale in json_files[MAX_STATE_FILES:]:

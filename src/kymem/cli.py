@@ -82,7 +82,51 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Do not auto-start the BGE daemon if stopped.",
     )
+    search_parser.add_argument(
+        "--include-archived",
+        action="store_true",
+        help="Include archived/retired knowledge entries in search results.",
+    )
     search_parser.add_argument("--json", action="store_true", help="Emit search hits as JSON.")
+
+    # stats
+    stats_parser = subparsers.add_parser(
+        "stats",
+        help="Show read-only hit telemetry and active/stale/archived lifecycle summary.",
+    )
+    _add_config_option(stats_parser)
+    stats_parser.add_argument(
+        "--stale-days",
+        type=int,
+        default=None,
+        help="Override the unused-days threshold for stale classification.",
+    )
+    stats_parser.add_argument(
+        "--top",
+        type=int,
+        default=10,
+        help="Maximum number of hottest entries to display (default: 10).",
+    )
+    stats_parser.add_argument("--json", action="store_true", help="Emit stats as JSON.")
+
+    # archive-candidates
+    archive_parser = subparsers.add_parser(
+        "archive-candidates",
+        help="List read-only archival candidates for human review or dreaming pipelines.",
+    )
+    _add_config_option(archive_parser)
+    archive_parser.add_argument(
+        "--stale-days",
+        type=int,
+        default=None,
+        help="Override the unused-days threshold for archival candidacy.",
+    )
+    archive_parser.add_argument(
+        "--format",
+        choices=("markdown", "json"),
+        default="markdown",
+        help="Output format: markdown (default) or json.",
+    )
 
     # eval
     eval_parser = subparsers.add_parser(
@@ -480,11 +524,70 @@ def main(argv: Sequence[str] | None = None) -> int:
             top_k=args.top_k,
             lexical_only=bool(args.lexical_only),
             allow_spawn=not bool(args.no_spawn),
+            include_archived=bool(args.include_archived),
         )
         if as_json:
             print(json.dumps(resp.to_dict(), indent=2, ensure_ascii=False))
         else:
             print(_format_search(resp))
+        return 0
+
+    if args.command == "stats":
+        from kymem.recall.lifecycle import collect_lifecycle_stats, format_stats_report
+
+        if args.stale_days is not None and args.stale_days < 1:
+            msg = "--stale-days must be >= 1"
+            if as_json:
+                print(json.dumps({"error": msg}), file=sys.stderr)
+            else:
+                print(f"kymem stats: {msg}", file=sys.stderr)
+            return 2
+        if args.top < 1:
+            msg = "--top must be >= 1"
+            if as_json:
+                print(json.dumps({"error": msg}), file=sys.stderr)
+            else:
+                print(f"kymem stats: {msg}", file=sys.stderr)
+            return 2
+
+        report = collect_lifecycle_stats(
+            config,
+            stale_days=args.stale_days,
+            top_n=args.top,
+        )
+        if as_json:
+            print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
+        else:
+            print(format_stats_report(report))
+        return 0
+
+    if args.command == "archive-candidates":
+        from kymem.recall.lifecycle import (
+            collect_archive_candidates,
+            format_archive_candidates_markdown,
+        )
+
+        if args.stale_days is not None and args.stale_days < 1:
+            msg = "--stale-days must be >= 1"
+            if args.format == "json":
+                print(json.dumps({"error": msg}), file=sys.stderr)
+            else:
+                print(f"kymem archive-candidates: {msg}", file=sys.stderr)
+            return 2
+
+        report = collect_archive_candidates(
+            config,
+            stale_days=args.stale_days,
+        )
+        if args.format == "json":
+            print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
+        else:
+            print(
+                format_archive_candidates_markdown(
+                    report,
+                    workspace_dir=config.workspace_dir,
+                )
+            )
         return 0
 
     if args.command == "eval":

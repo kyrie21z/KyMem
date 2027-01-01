@@ -82,6 +82,9 @@ class RecallConfig:
     mmr_lambda: float = 0.7
     mmr_dup_threshold: float = 0.85
     max_snippet_chars: int = 350
+    lifecycle_stats_path: Path = field(default_factory=lambda: Path("lifecycle_stats.json"))
+    stale_after_days: int = 45
+    stale_decay: float = 0.65
 
 
 @dataclass(frozen=True, slots=True)
@@ -902,6 +905,38 @@ def _parse_recall_config(
         minimum=40,
     )
 
+    lifecycle_stats_path, _ = _resolve_path_setting(
+        env_key="KYMEM_LIFECYCLE_STATS_PATH",
+        file_value=_read_optional_str(recall_section, "lifecycle_stats_path", "recall"),
+        default_path=state_dir / "lifecycle_stats.json",
+        env=env,
+        home_dir=home_dir,
+        file_base_dir=state_dir,
+        field_name="recall.lifecycle_stats_path",
+    )
+
+    file_stale_days = _read_optional_int(
+        recall_section, "stale_after_days", "recall", minimum=1
+    )
+    stale_after_days = _parse_int_env(
+        env,
+        ("KYMEM_RECALL_STALE_DAYS",),
+        45 if file_stale_days is None else file_stale_days,
+        minimum=1,
+    )
+
+    file_stale_decay = _read_optional_float(
+        recall_section, "stale_decay", "recall", minimum=0.0
+    )
+    stale_decay = _parse_float_env(
+        env,
+        ("KYMEM_RECALL_STALE_DECAY",),
+        0.65 if file_stale_decay is None else file_stale_decay,
+        minimum=0.0,
+    )
+    if stale_decay <= 0.0 or stale_decay > 1.0:
+        raise ConfigError("recall.stale_decay must be in (0.0, 1.0]")
+
     return RecallConfig(
         enabled=enabled,
         cache_root=cache_root,
@@ -945,6 +980,9 @@ def _parse_recall_config(
         mmr_lambda=mmr_lambda,
         mmr_dup_threshold=mmr_dup_threshold,
         max_snippet_chars=max_snippet_chars,
+        lifecycle_stats_path=lifecycle_stats_path,
+        stale_after_days=stale_after_days,
+        stale_decay=stale_decay,
     )
 
 

@@ -316,6 +316,7 @@ class IndexEntry:
     title: str
     tags: tuple[str, ...]
     target: Path
+    retired: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -482,15 +483,18 @@ def parse_index_entries(
     key_prefix = "lesson" if kind == "lesson" else "card"
     base_dir = index_path.parent.resolve(strict=False)
     section = ""
+    in_retired_section = False
     entries: list[IndexEntry] = []
 
     for raw_line in raw_text.splitlines():
         line = raw_line.strip()
         if line.startswith("## "):
             heading = line[3:].strip()
-            if stop_at_retired and heading.lower().startswith("retired"):
+            is_retired_heading = heading.lower().startswith("retired")
+            if stop_at_retired and is_retired_heading:
                 break
             section = heading
+            in_retired_section = is_retired_heading
             continue
         match = INDEX_LINE_RE.match(line)
         if not match:
@@ -513,6 +517,7 @@ def parse_index_entries(
                 title=title.strip(),
                 tags=tags,
                 target=target,
+                retired=in_retired_section,
             )
         )
     return entries

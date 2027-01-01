@@ -27,6 +27,16 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "SignatureHit": ("kymem.recall.signature", "SignatureHit"),
     "extract_signatures": ("kymem.recall.signature", "extract_signatures"),
     "search_signatures": ("kymem.recall.signature", "search_signatures"),
+    "ArchiveCandidatesReport": ("kymem.recall.lifecycle", "ArchiveCandidatesReport"),
+    "EntryLifecycleView": ("kymem.recall.lifecycle", "EntryLifecycleView"),
+    "FrontmatterLifecycle": ("kymem.recall.lifecycle", "FrontmatterLifecycle"),
+    "LifecycleRecord": ("kymem.recall.lifecycle", "LifecycleRecord"),
+    "LifecycleStatsReport": ("kymem.recall.lifecycle", "LifecycleStatsReport"),
+    "collect_archive_candidates": ("kymem.recall.lifecycle", "collect_archive_candidates"),
+    "collect_lifecycle_stats": ("kymem.recall.lifecycle", "collect_lifecycle_stats"),
+    "load_lifecycle_store": ("kymem.recall.lifecycle", "load_lifecycle_store"),
+    "parse_frontmatter_lifecycle": ("kymem.recall.lifecycle", "parse_frontmatter_lifecycle"),
+    "record_lifecycle_hits": ("kymem.recall.lifecycle", "record_lifecycle_hits"),
 }
 
 

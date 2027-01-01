@@ -59,6 +59,7 @@ class FusedCandidate:
     allow_refresh: bool = False
     text_for_mmr: str = ""
     mmr_tokens: frozenset[str] | None = None
+    lifecycle_status: str = "active"
 
 
 def _build_fused_tag(
@@ -91,6 +92,9 @@ def fuse_rrf(
     weights: Mapping[str, float] | None = None,
     min_score: float = DEFAULT_RRF_MIN_SCORE,
     vector_solo_min_raw: float = DEFAULT_VECTOR_SOLO_MIN_SCORE,
+    lifecycle_status_by_key: Mapping[str, str] | None = None,
+    stale_decay: float = 0.65,
+    include_archived: bool = False,
 ) -> list[FusedCandidate]:
     """Fuse ranked lists from multiple recall channels via weighted Reciprocal Rank Fusion."""
     effective_k = max(1, int(k))
@@ -160,9 +164,22 @@ def fuse_rrf(
                 if not slot["tag_hint"] and cand.tag_hint:
                     slot["tag_hint"] = cand.tag_hint
 
+    clamped_decay = min(1.0, max(0.01, float(stale_decay)))
+    status_lookup = lifecycle_status_by_key or {}
+
     fused: list[FusedCandidate] = []
     for slot in acc.values():
-        score = round(float(slot["rrf_score"]), 6)
+        key = str(slot["key"])
+        entry_id = str(slot["entry_id"])
+        lifecycle_status = status_lookup.get(key) or status_lookup.get(entry_id) or "active"
+        if lifecycle_status == "archived" and not include_archived:
+            continue
+
+        raw_rrf = float(slot["rrf_score"])
+        if lifecycle_status in ("stale", "archived"):
+            raw_rrf *= clamped_decay
+
+        score = round(raw_rrf, 6)
         exact_id = bool(slot["exact_id"])
         channels_tuple = tuple(slot["channels"])  # type: ignore[arg-type]
         if not exact_id and score < min_score:
@@ -189,11 +206,16 @@ def fuse_rrf(
             channel_scores=channel_scores,
             tag_hint=str(slot["tag_hint"]),
         )
+        if lifecycle_status == "stale":
+            tag = f"{tag}|stale"
+        elif lifecycle_status == "archived":
+            tag = f"{tag}|archived"
+
         fused.append(
             FusedCandidate(
-                entry_id=str(slot["entry_id"]),
+                entry_id=entry_id,
                 kind=str(slot["kind"]),
-                key=str(slot["key"]),
+                key=key,
                 title=str(slot["title"]),
                 target=slot["target"],  # type: ignore[arg-type]
                 rrf_score=score,
@@ -206,6 +228,7 @@ def fuse_rrf(
                 allow_refresh=bool(slot["allow_refresh"]),
                 text_for_mmr=str(slot["text_for_mmr"]),
                 mmr_tokens=slot["mmr_tokens"],  # type: ignore[arg-type]
+                lifecycle_status=lifecycle_status,
             )
         )
 

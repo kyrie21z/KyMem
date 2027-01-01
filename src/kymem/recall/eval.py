@@ -515,7 +515,9 @@ def _run_with_ephemeral_bge(
 
         # Warm the daemon & corpus cache before timing.
         engine = RecallEngine(eval_cfg)
-        _ = engine.search("proxy", top_k=3, lexical_only=False, allow_spawn=False)
+        _ = engine.search(
+            "proxy", top_k=3, lexical_only=False, allow_spawn=False, record_telemetry=False
+        )
 
         def _vector_runner(q: EvalQuery) -> list[str]:
             if is_trivial_input(q.query):
@@ -532,6 +534,7 @@ def _run_with_ephemeral_bge(
                 lexical_only=False,
                 allow_spawn=False,
                 apply_skip_filter=True,
+                record_telemetry=False,
             )
             return [h.entry_id for h in resp.hits]
 
@@ -595,7 +598,9 @@ def run_eval(
         offline_cfg = _make_eval_config(config, tmp_root, ws, bge_enabled=False)
         offline_engine = RecallEngine(offline_cfg)
         # Warm mtime corpus cache so latency reflects hot-path query execution.
-        _ = offline_engine.search("proxy", top_k=3, lexical_only=True, allow_spawn=False)
+        _ = offline_engine.search(
+            "proxy", top_k=3, lexical_only=True, allow_spawn=False, record_telemetry=False
+        )
 
         modes["offline_hybrid"] = _evaluate_runner(
             "offline_hybrid",
@@ -608,6 +613,7 @@ def run_eval(
                     lexical_only=True,
                     allow_spawn=False,
                     apply_skip_filter=True,
+                    record_telemetry=False,
                 ).hits
             ],
             retired_ids=retired_ids,
