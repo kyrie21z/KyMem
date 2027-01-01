@@ -159,3 +159,44 @@ def test_handoff_lock_contention_and_cli(tmp_path: Path, capsys) -> None:
     missing = tmp_path / "missing.md"
     assert cli_main(["--config", str(cfg_file), "handoff", "hash", "--file", str(missing)]) == 0
     assert json.loads(capsys.readouterr().out)["sha256"] == "MISSING"
+
+
+def test_first_publish_rollback_and_corrupted_prev_rejection(tmp_path: Path) -> None:
+    _cfg_file, cfg = _make_handoff_cfg(tmp_path)
+    engine = HandoffEngine(cfg.handoff)
+
+    target = tmp_path / "brand-new-handoff.md"
+    # Pre-seed stale .prev to confirm first-publish removes it instead of restoring stale data.
+    stale_prev = Path(f"{target}.prev")
+    stale_prev.write_text("stale garbage\n", encoding="utf-8")
+
+    cand = tmp_path / "cand-first.md"
+    cand.write_text(
+        '<!--DREAM_META\n{"base_handoff_sha256": "MISSING"}\n-->\n# First Handoff\n',
+        encoding="utf-8",
+    )
+    pub = engine.publish_handoff(cand, target, prev_generation="R0-G0")
+    assert pub.exit_code == EXIT_OK
+    assert not stale_prev.exists()
+
+    state_file = tmp_path / "dream-state.json"
+    rb = engine.rollback_handoff(target, state_path=state_file, project="demo")
+    assert rb.exit_code == EXIT_OK
+    assert rb.payload["restored_sha256"] == "MISSING"
+    assert not target.exists()
+    state_data = json.loads(state_file.read_text(encoding="utf-8"))
+    assert state_data["projects"]["demo"]["circuit_broken"] is True
+
+    # Tampered .prev backup must be rejected with EXIT_MISMATCH.
+    target.write_text("v1\n", encoding="utf-8")
+    v1_sha = engine.hash_file(target).payload["sha256"]
+    cand2 = tmp_path / "cand-v2.md"
+    cand2.write_text(
+        f'<!--DREAM_META\n{json.dumps({"base_handoff_sha256": v1_sha})}\n-->\nv2\n',
+        encoding="utf-8",
+    )
+    assert engine.publish_handoff(cand2, target).exit_code == EXIT_OK
+    Path(f"{target}.prev").write_text("tampered\n", encoding="utf-8")
+    bad_rb = engine.rollback_handoff(target)
+    assert bad_rb.exit_code == EXIT_MISMATCH
+    assert bad_rb.payload["code"] == "ROLLBACK_PREV_MISMATCH"

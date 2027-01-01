@@ -69,13 +69,13 @@ def _resolve_write_target(path: Path) -> Path:
     return path
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
     real_target = _resolve_write_target(path)
     real_target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{real_target.name}.", dir=str(real_target.parent))
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp_name, real_target)
@@ -85,6 +85,10 @@ def _atomic_write_text(path: Path, text: str) -> None:
         except OSError:
             pass
         raise
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    _atomic_write_bytes(path, text.encode("utf-8"))
 
 
 @contextmanager
@@ -414,7 +418,9 @@ class HandoffEngine:
                 if target_path.is_file():
                     prev_bytes = target_path.read_bytes()
                     previous_sha = _sha256_bytes(prev_bytes)
-                    _atomic_write_text(prev_path, prev_bytes.decode("utf-8", errors="replace"))
+                    _atomic_write_bytes(prev_path, prev_bytes)
+                else:
+                    prev_path.unlink(missing_ok=True)
 
                 _atomic_write_text(target_path, normalized_body)
                 published_sha = _sha256_bytes(normalized_body.encode("utf-8"))
@@ -457,7 +463,7 @@ class HandoffEngine:
 
         try:
             with _acquire_nonblocking_lock(resolved_lock):
-                if not prev_path.is_file() or not prev_meta_path.is_file():
+                if not prev_meta_path.is_file():
                     return HandoffResult(
                         EXIT_VALIDATION,
                         {"ok": False, "code": "NO_PREV_BACKUP", "target": str(target_path)},
@@ -479,8 +485,32 @@ class HandoffEngine:
                         },
                     )
 
-                prev_text = prev_path.read_text(encoding="utf-8")
-                _atomic_write_text(target_path, prev_text)
+                expected_prev_sha = meta.get("previous_sha256")
+                if expected_prev_sha == "MISSING":
+                    _resolve_write_target(target_path).unlink(missing_ok=True)
+                    prev_path.unlink(missing_ok=True)
+                    restored_sha = "MISSING"
+                else:
+                    if not prev_path.is_file():
+                        return HandoffResult(
+                            EXIT_VALIDATION,
+                            {"ok": False, "code": "NO_PREV_BACKUP", "target": str(target_path)},
+                        )
+                    prev_bytes = prev_path.read_bytes()
+                    actual_prev_sha = _sha256_bytes(prev_bytes)
+                    if expected_prev_sha and actual_prev_sha != expected_prev_sha:
+                        return HandoffResult(
+                            EXIT_MISMATCH,
+                            {
+                                "ok": False,
+                                "code": "ROLLBACK_PREV_MISMATCH",
+                                "expected": expected_prev_sha,
+                                "actual": actual_prev_sha,
+                            },
+                        )
+                    _atomic_write_bytes(target_path, prev_bytes)
+                    restored_sha = actual_prev_sha
+
                 prev_meta_path.unlink(missing_ok=True)
 
                 state_updated = False
@@ -504,7 +534,7 @@ class HandoffEngine:
                     {
                         "ok": True,
                         "target": str(target_path),
-                        "restored_sha256": _sha256_bytes(prev_text.encode("utf-8")),
+                        "restored_sha256": restored_sha,
                         "state_updated": state_updated,
                     },
                 )

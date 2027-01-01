@@ -780,3 +780,48 @@ def test_bundled_daemon_build_cache_empty_corpus_runs_without_transformers(tmp_p
     assert data["schema_version"] == 3
     assert data["items"] == []
     assert data["sinks"] == []
+
+
+def test_cli_hook_recall_fails_open_on_missing_config(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"hookEventName":"PreInvocation","lastUserInput":"hello"}'))
+    code = cli_main(["--config", str(tmp_path / "does-not-exist.toml"), "hook", "recall"])
+    assert code == 0
+    assert json.loads(capsys.readouterr().out) == {}
+
+
+def test_daemon_default_index_path_aligns_with_config(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+    from kymem.recall import bundled_daemon_path
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node not available in PATH")
+
+    kymem_home = tmp_path / "kymem-home"
+    ws = kymem_home / "workspace"
+    (ws / "lessons").mkdir(parents=True)
+    (ws / "references").mkdir(parents=True)
+    (ws / "lessons" / "INDEX.md").write_text("# Lessons\n", encoding="utf-8")
+    (ws / "references" / "INDEX.md").write_text("# Refs\n", encoding="utf-8")
+
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(tmp_path / "fake-home"),
+        "KYMEM_HOME": str(kymem_home),
+    }
+    proc = subprocess.run(
+        [node_bin, str(bundled_daemon_path()), "--build-cache"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert proc.returncode == 0, f"daemon --build-cache failed: {proc.stderr}"
+    cfg = load_config(env=env, home_dir=tmp_path / "fake-home")
+    assert cfg.recall_index.is_file()

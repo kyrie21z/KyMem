@@ -149,6 +149,17 @@ def probe_unix_socket(sock_path: Path, *, timeout_s: float = 0.05) -> bool:
         return False
 
 
+def _nvm_version_key(path: Path) -> tuple[int, ...]:
+    version_dir = path.parent.parent.name.lstrip("v")
+    parts: list[int] = []
+    for piece in version_dir.split("."):
+        try:
+            parts.append(int(piece))
+        except ValueError:
+            parts.append(0)
+    return tuple(parts)
+
+
 def find_node_bin(configured_bin: Path | None = None) -> Path | None:
     """Locate a usable Node.js binary: explicit config -> PATH -> newest nvm version."""
     if configured_bin is not None:
@@ -162,7 +173,7 @@ def find_node_bin(configured_bin: Path | None = None) -> Path | None:
 
     nvm_dir = Path.home() / ".nvm" / "versions" / "node"
     if nvm_dir.is_dir():
-        candidates = sorted(nvm_dir.glob("*/bin/node"), reverse=True)
+        candidates = sorted(nvm_dir.glob("*/bin/node"), key=_nvm_version_key, reverse=True)
         for cand in candidates:
             if cand.is_file() and os.access(cand, os.X_OK):
                 return cand
@@ -187,7 +198,8 @@ def build_daemon_env(config: KyMemConfig) -> dict[str, str]:
     env["KYMEM_RECALL_LESSONS_INDEX"] = str(recall.lessons_dir / "INDEX.md")
     env["KYMEM_RECALL_REFS_INDEX"] = str(recall.references_dir / "INDEX.md")
     env["KYMEM_RECALL_TRIGGERS_PATH"] = str(recall.triggers_path)
-    env["KYMEM_RECALL_LOG_PATH"] = str(config.recall_socket.parent / "daemon.log")
+    if "BGE_RECALL_LOG_PATH" not in env and "KYMEM_RECALL_DAEMON_LOG_PATH" not in env:
+        env["KYMEM_RECALL_DAEMON_LOG_PATH"] = str(config.recall_socket.parent / "daemon.log")
     env["KYMEM_RECALL_IDLE_TTL_MS"] = str(recall.idle_ttl_ms)
     env["KYMEM_RECALL_STAT_CHECK_INTERVAL_MS"] = str(recall.stat_check_interval_ms)
     env["KYMEM_RECALL_MODEL_ID"] = recall.model_id

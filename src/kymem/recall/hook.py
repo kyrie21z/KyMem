@@ -752,26 +752,29 @@ class RecallEngine:
 def run_hook_stdin(
     config: KyMemConfig | None = None,
     *,
+    config_path: Path | str | None = None,
     stdin: TextIO | None = None,
     stdout: TextIO | None = None,
 ) -> int:
     """Read a hook JSON payload from stdin, run RecallEngine, and write JSON to stdout (fail-open)."""
     in_stream = sys.stdin if stdin is None else stdin
     out_stream = sys.stdout if stdout is None else stdout
+    cfg: KyMemConfig | None = config
     try:
         raw = in_stream.read()
         payload = json.loads(raw) if raw.strip() else {}
         if not isinstance(payload, dict):
             payload = {}
-        cfg = config if config is not None else load_config()
+        if cfg is None:
+            cfg = load_config(config_path)
         engine = RecallEngine(cfg)
         result = engine.handle_payload(payload)
         out_stream.write(json.dumps(result, ensure_ascii=False) + "\n")
         out_stream.flush()
     except Exception as exc:  # noqa: BLE001 — hooks must always fail-open
         try:
-            if config is not None:
-                log_hook_event(config.recall.log_path, "hook_error", error=str(exc))
+            if cfg is not None:
+                log_hook_event(cfg.recall.log_path, "hook_error", error=str(exc))
         except Exception:  # noqa: BLE001
             pass
         out_stream.write("{}\n")

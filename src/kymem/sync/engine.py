@@ -293,8 +293,11 @@ class PeerSyncEngine:
 
     def _cas_write_repo(self, target: Path, expected_before: bytes | None, new_bytes: bytes, doc_id: str) -> None:
         repo_root = self.config.workspace_dir
-        if _is_git_repo(repo_root):
-            rel = str(target.relative_to(repo_root))
+        in_repo = _is_git_repo(repo_root) and target.resolve(strict=False).is_relative_to(
+            repo_root.resolve(strict=False)
+        )
+        if in_repo:
+            rel = str(target.resolve(strict=False).relative_to(repo_root.resolve(strict=False)))
             dirty = _run_git(repo_root, ["status", "--porcelain", "--", rel]).stdout.strip()
             if dirty:
                 raise SyncError(f"Local workspace file has uncommitted edits: {rel}")
@@ -305,8 +308,8 @@ class PeerSyncEngine:
 
         _atomic_write_bytes(target, new_bytes)
 
-        if _is_git_repo(repo_root):
-            rel = str(target.relative_to(repo_root))
+        if in_repo:
+            rel = str(target.resolve(strict=False).relative_to(repo_root.resolve(strict=False)))
             _run_git(repo_root, ["add", "--", rel])
             _run_git(
                 repo_root,
@@ -322,7 +325,7 @@ class PeerSyncEngine:
         report: dict[str, Any],
     ) -> list[str]:
         export_pairs: list[tuple[Path, Path]] = []
-        guides_root = self.config.workspace_dir / self.config.rules.guides_dir
+        guides_root = self.config.rules.source_dir / self.config.rules.guides_dir
         for guide in self.config.rules.guides:
             src = guides_root / guide
             if src.is_file():
@@ -507,8 +510,10 @@ class PeerSyncEngine:
                     rendered = _render_lessons_index(self.sync.lessons_dir).encode("utf-8")
                     if not idx_path.is_file() or idx_path.read_bytes() != rendered:
                         _atomic_write_bytes(idx_path, rendered)
-                        if _is_git_repo(self.config.workspace_dir):
-                            rel_idx = str(idx_path.relative_to(self.config.workspace_dir))
+                        ws_resolved = self.config.workspace_dir.resolve(strict=False)
+                        idx_resolved = idx_path.resolve(strict=False)
+                        if _is_git_repo(self.config.workspace_dir) and idx_resolved.is_relative_to(ws_resolved):
+                            rel_idx = str(idx_resolved.relative_to(ws_resolved))
                             _run_git(self.config.workspace_dir, ["add", "--", rel_idx])
                             _run_git(
                                 self.config.workspace_dir,

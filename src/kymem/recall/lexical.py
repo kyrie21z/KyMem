@@ -11,6 +11,7 @@ from kymem.config import RecallConfig
 
 _LEADING_WRAPPER_RE = (
     r"^\s*"
+    r"(?:<USER_REQUEST>\s*)?"
     r"(?:<t3_code_instructions>.*?</t3_code_instructions>\s*)?"
     r"(?:<user_request>\s*)?"
 )

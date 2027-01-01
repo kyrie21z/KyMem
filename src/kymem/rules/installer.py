@@ -56,9 +56,11 @@ def _check_no_symlink_parents(path: Path, stop_at: Path) -> None:
     current = path.parent
     resolved_stop = stop_at.resolve(strict=False)
     while True:
+        if current == stop_at or current == resolved_stop:
+            break
         if current.is_symlink():
             raise ValueError(f"Refusing to traverse symlinked parent directory: {current}")
-        if current == resolved_stop or current == current.parent:
+        if current == current.parent:
             break
         current = current.parent
 

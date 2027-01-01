@@ -57,8 +57,8 @@ const RUNTIME_DIR = expandPath(
 );
 const VECTORS_PATH = expandPath(
   envFirst(
-    ["KYMEM_RECALL_VECTORS_PATH", "KYMEM_RECALL_INDEX", "BGE_RECALL_VECTORS_PATH"],
-    path.join(CACHE_ROOT, "vectors.json"),
+    ["KYMEM_RECALL_INDEX", "KYMEM_RECALL_VECTORS_PATH", "BGE_RECALL_VECTORS_PATH"],
+    path.join(KYMEM_HOME, "recall", "index.bin"),
   ),
 );
 const SOCKET_PATH = expandPath(
@@ -68,7 +68,10 @@ const LOCK_PATH = expandPath(
   envFirst(["KYMEM_RECALL_LOCK", "BGE_RECALL_LOCK"], `${SOCKET_PATH}.pid.lock`),
 );
 const LOG_PATH = expandPath(
-  envFirst(["KYMEM_RECALL_LOG_PATH", "BGE_RECALL_LOG_PATH"], path.join(path.dirname(SOCKET_PATH), "daemon.log")),
+  envFirst(
+    ["KYMEM_RECALL_DAEMON_LOG_PATH", "BGE_RECALL_LOG_PATH", "KYMEM_RECALL_LOG_PATH"],
+    path.join(path.dirname(SOCKET_PATH), "daemon.log"),
+  ),
 );
 const LESSONS_INDEX = expandPath(
   envFirst(

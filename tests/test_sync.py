@@ -53,6 +53,9 @@ def test_privacy_gate_and_path_redaction() -> None:
         "private-network-address",
     } <= issues
 
+    cgnat_doc = "---\nid: L-20260101-cgnat\nvisibility: shared\n---\nMesh " + ".".join(["100", "101", "20", "30"]) + "\n"
+    assert "private-network-address" in publication_issues(cgnat_doc, document=True)
+
     redacted = redact_machine_paths(
         "Unix /" + "home" + "/alice/proj and WSL /mnt/c/Users/alice/doc and placeholder /" + "home" + "/user/ok"
     )
@@ -242,3 +245,16 @@ def test_freshness_check_and_cli_state(tmp_path: Path, capsys: pytest.CaptureFix
     out_fail = json.loads(capsys.readouterr().out)
     assert out_fail["ok"] is False
     assert any("stale" in p for p in out_fail["problems"])
+
+
+def test_sync_cli_parent_flags_preserved_across_subcommands() -> None:
+    from kymem.cli import _build_parser
+
+    parser = _build_parser()
+    parsed_run = parser.parse_args(["sync", "--dry-run", "--no-fetch", "--no-push", "run"])
+    assert parsed_run.dry_run is True
+    assert parsed_run.no_fetch is True
+    assert parsed_run.no_push is True
+
+    parsed_res = parser.parse_args(["sync", "--no-push", "resolve", "lessons:L-1", "--keep", "repo"])
+    assert parsed_res.no_push is True

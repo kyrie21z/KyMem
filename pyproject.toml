@@ -28,4 +28,5 @@ where = ["src"]
 "kymem.recall" = ["*.mjs"]
 
 [tool.pytest.ini_options]
+pythonpath = ["src"]
 testpaths = ["tests"]

@@ -40,6 +40,7 @@ _RFC5737_NETS = (
     ipaddress.ip_network("198.51.100.0/24"),
     ipaddress.ip_network("203.0.113.0/24"),
 )
+_CGNAT_NET = ipaddress.IPv4Network(((100 << 24) | (64 << 16), 10))
 
 
 def parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
@@ -93,7 +94,7 @@ def _is_disallowed_private_ip(addr_str: str) -> bool:
         return False
     if any(ip in net for net in _RFC5737_NETS):
         return False
-    return bool(ip.is_private or ip.is_link_local)
+    return bool(ip.is_private or ip.is_link_local or ip in _CGNAT_NET)
 
 
 def publication_issues(text: str, *, document: bool = True) -> list[str]:

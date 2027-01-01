@@ -129,3 +129,25 @@ def test_install_codex_client(tmp_path: Path) -> None:
     rep = install_client_hooks(cfg, client="codex", target_dir=codex_dir, dry_run=False)
     assert len(rep.actions) == 1
     assert (codex_dir / "kymem_recall_hook.py").is_file()
+
+
+def test_install_avoids_self_import_deadlock_when_daemon_bin_matches_dest(tmp_path: Path) -> None:
+    hooks_dir = tmp_path / "hooks"
+    hooks_dir.mkdir()
+    existing_daemon = hooks_dir / "bge_recall_daemon.mjs"
+    existing_daemon.write_text("// legacy daemon\n", encoding="utf-8")
+
+    cfg = load_config(
+        env={
+            "KYMEM_HOME": str(tmp_path / "data"),
+            "KYMEM_HOOKS_DIR": str(hooks_dir),
+            "KYMEM_RECALL_DAEMON_BIN": str(existing_daemon),
+        },
+        home_dir=tmp_path / "home",
+    )
+    rep = install_client_hooks(cfg, client="antigravity", dry_run=False)
+    daemon_action = next(a for a in rep.actions if Path(a.path).name == "bge_recall_daemon.mjs")
+    assert Path(daemon_action.target).resolve() != existing_daemon.resolve()
+    assert Path(daemon_action.target).name == "daemon.mjs"
+    content = existing_daemon.read_text(encoding="utf-8")
+    assert str(existing_daemon) not in content

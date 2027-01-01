@@ -128,15 +128,15 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sync_run = sync_sub.add_parser("run", help="Run a peer reconciliation cycle.")
     _add_config_option(sync_run)
-    sync_run.add_argument("--dry-run", action="store_true", help="Preview sync actions.")
-    sync_run.add_argument("--no-fetch", action="store_true", help="Skip git fetch.")
-    sync_run.add_argument("--no-push", action="store_true", help="Skip git push.")
+    sync_run.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS, help="Preview sync actions.")
+    sync_run.add_argument("--no-fetch", action="store_true", default=argparse.SUPPRESS, help="Skip git fetch.")
+    sync_run.add_argument("--no-push", action="store_true", default=argparse.SUPPRESS, help="Skip git push.")
 
     sync_resolve = sync_sub.add_parser("resolve", help="Resolve a conflicted document.")
     _add_config_option(sync_resolve)
     sync_resolve.add_argument("key", help="Document key (e.g. lessons:L-20260101-example).")
     sync_resolve.add_argument("--keep", required=True, choices=("repo", "git"))
-    sync_resolve.add_argument("--no-push", action="store_true", help="Skip git push.")
+    sync_resolve.add_argument("--no-push", action="store_true", default=argparse.SUPPRESS, help="Skip git push.")
 
     sync_base = sync_sub.add_parser("baseline", help="Record baseline hashes from one peer.")
     _add_config_option(sync_base)
@@ -406,6 +406,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command is None:
         parser.print_help()
         return 0
+
+    if args.command == "hook" and getattr(args, "hook_command", None) == "recall":
+        return run_hook_stdin(config_path=args.config)
 
     as_json = bool(getattr(args, "json", False))
     try:

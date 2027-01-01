@@ -60,13 +60,17 @@ def _render_python_recall_shim(package_src_dir: Path, config_path: Path | None) 
         "if _DEFAULT_CONFIG and not os.environ.get('KYMEM_CONFIG') and os.path.isfile(_DEFAULT_CONFIG):\n"
         "    os.environ['KYMEM_CONFIG'] = _DEFAULT_CONFIG\n\n"
         "try:\n"
-        "    from kymem.recall.hook import run_hook_stdin\n"
-        "except ImportError:\n"
-        "    if _FALLBACK_SRC and os.path.isdir(_FALLBACK_SRC) and _FALLBACK_SRC not in sys.path:\n"
-        "        sys.path.insert(0, _FALLBACK_SRC)\n"
-        "    from kymem.recall.hook import run_hook_stdin\n\n"
-        "if __name__ == '__main__':\n"
+        "    try:\n"
+        "        from kymem.recall.hook import run_hook_stdin\n"
+        "    except ImportError:\n"
+        "        if _FALLBACK_SRC and os.path.isdir(_FALLBACK_SRC) and _FALLBACK_SRC not in sys.path:\n"
+        "            sys.path.insert(0, _FALLBACK_SRC)\n"
+        "        from kymem.recall.hook import run_hook_stdin\n"
         "    raise SystemExit(run_hook_stdin())\n"
+        "except Exception:\n"
+        "    sys.stdout.write('{}\\n')\n"
+        "    sys.stdout.flush()\n"
+        "    raise SystemExit(0)\n"
     )
 
 
@@ -174,12 +178,11 @@ def install_client_hooks(
     resolved_home = Path.home() if home_dir is None else Path(home_dir)
     package_src_dir = Path(__file__).resolve().parent.parent
     daemon_target = config.resolved_daemon_bin()
-    if not daemon_target.is_file():
+    if not daemon_target.is_file() or _is_managed_shim(daemon_target):
         daemon_target = bundled_daemon_path()
 
     cfg_path = config.config_path if config.config_exists else None
     py_shim = _render_python_recall_shim(package_src_dir, cfg_path)
-    js_shim = _render_daemon_shim(daemon_target)
 
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     clients = ("antigravity", "codex") if client == "all" else (client,)
@@ -226,12 +229,18 @@ def install_client_hooks(
                     )
                 )
 
+            daemon_dest = dest_dir / "bge_recall_daemon.mjs"
+            effective_daemon = (
+                bundled_daemon_path()
+                if daemon_target.resolve(strict=False) == daemon_dest.resolve(strict=False)
+                else daemon_target
+            )
             actions.append(
                 _apply_shim(
                     client="antigravity",
-                    dest=dest_dir / "bge_recall_daemon.mjs",
-                    content=js_shim,
-                    target_desc=str(daemon_target),
+                    dest=daemon_dest,
+                    content=_render_daemon_shim(effective_daemon),
+                    target_desc=str(effective_daemon),
                     backup_dir=bk_dir,
                     timestamp=timestamp,
                     dry_run=dry_run,
