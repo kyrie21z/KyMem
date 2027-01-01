@@ -4,19 +4,20 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-import hashlib
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from kymem.config import RecallConfig
 from kymem.recall.lexical import IndexEntry, build_doc_bm25_fields, parse_index_entries
 from kymem.recall.preview import strip_frontmatter
 
-DEFAULT_MAX_BODY_CHARS = 2400
+if TYPE_CHECKING:
+    from kymem.config import RecallConfig
+
+DEFAULT_MAX_BODY_CHARS = 900
 _CACHE_FILENAME = "hybrid_corpus_cache.json"
-_CACHE_VERSION = 2
+_CACHE_VERSION = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,37 +45,34 @@ class CorpusDocument:
 
 
 def _meta_fingerprint(entry: IndexEntry, max_body_chars: int) -> str:
-    raw = f"{entry.entry_id}|{entry.title}|{','.join(entry.tags)}|{entry.section}|{max_body_chars}"
-    return hashlib.blake2b(raw.encode("utf-8", errors="replace"), digest_size=8).hexdigest()
+    return f"{entry.entry_id}|{entry.title}|{','.join(entry.tags)}|{entry.section}|{max_body_chars}"
 
 
 def _load_body_cache(cache_path: Path) -> dict[str, dict[str, Any]]:
     if not cache_path.is_file():
         return {}
     try:
-        raw = json.loads(cache_path.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, json.JSONDecodeError):
+        raw = json.loads(cache_path.read_bytes())
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return {}
     if not isinstance(raw, dict) or raw.get("version") != _CACHE_VERSION:
         return {}
     entries = raw.get("entries")
     if not isinstance(entries, dict):
         return {}
-    valid: dict[str, dict[str, Any]] = {}
-    for k, v in entries.items():
-        if (
-            isinstance(v, dict)
-            and isinstance(v.get("mtime_ns"), int)
-            and isinstance(v.get("size"), int)
-            and isinstance(v.get("meta_fp"), str)
-            and isinstance(v.get("body"), str)
-            and isinstance(v.get("tf"), dict)
-            and isinstance(v.get("doc_len"), (int, float))
-            and isinstance(v.get("meta_terms"), list)
-            and isinstance(v.get("tag_terms"), list)
-        ):
-            valid[str(k)] = v
-    return valid
+    return {
+        str(k): v
+        for k, v in entries.items()
+        if isinstance(v, dict)
+        and isinstance(v.get("mtime_ns"), int)
+        and isinstance(v.get("size"), int)
+        and isinstance(v.get("meta_fp"), str)
+        and isinstance(v.get("body"), str)
+        and isinstance(v.get("tf"), dict)
+        and isinstance(v.get("doc_len"), (int, float))
+        and isinstance(v.get("meta_terms"), list)
+        and isinstance(v.get("tag_terms"), list)
+    }
 
 
 def _save_body_cache(cache_path: Path, entries: dict[str, dict[str, Any]]) -> None:
@@ -82,7 +80,10 @@ def _save_body_cache(cache_path: Path, entries: dict[str, dict[str, Any]]) -> No
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = cache_path.with_name(f"{cache_path.name}.{os.getpid()}.tmp")
         payload = {"version": _CACHE_VERSION, "entries": entries}
-        tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        tmp_path.write_text(
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8",
+        )
         os.replace(tmp_path, cache_path)
     except OSError:
         return
@@ -156,8 +157,8 @@ def _load_entries_with_bodies(
                 "body": body,
                 "tf": tf,
                 "doc_len": doc_len,
-                "meta_terms": sorted(meta_terms),
-                "tag_terms": sorted(tag_terms),
+                "meta_terms": list(meta_terms),
+                "tag_terms": list(tag_terms),
             }
             dirty = True
 

@@ -8,9 +8,22 @@ from dataclasses import dataclass
 import math
 from pathlib import Path
 import re
-from typing import Protocol
+from typing import TYPE_CHECKING
 
-from kymem.config import RecallConfig
+if TYPE_CHECKING:
+    from typing import Protocol
+
+    from kymem.config import RecallConfig
+
+    class _SearchableDoc(Protocol):
+        entry_id: str
+        kind: str
+        key: str
+        section: str
+        title: str
+        tags: tuple[str, ...]
+        target: Path
+        body: str
 
 _LEADING_WRAPPER_RE = (
     r"^\s*"
@@ -110,7 +123,7 @@ TRIVIAL_EXACT: frozenset[str] = frozenset(
 )
 
 # Kept for backwards compatibility with callers importing TOKEN_RE.
-TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_-]{1,}|[\u4e00-\u9fff]{2,}", re.IGNORECASE)
+TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{1,}|[\u4e00-\u9fff]{2,}")
 _ASCII_WORD_RE = re.compile(r"[a-z0-9]+")
 
 # Phase 2 tokenizer spans: CLI flags, dotted/slashed/hyphenated identifiers, or CJK runs.
@@ -292,17 +305,6 @@ _PHILOSOPHY_ID_RE = re.compile(r"\bP-[a-z0-9-]+\b")
 _CARD_ID_RE = re.compile(r"\bC-[a-z0-9-]+\b")
 
 
-class _SearchableDoc(Protocol):
-    entry_id: str
-    kind: str
-    key: str
-    section: str
-    title: str
-    tags: tuple[str, ...]
-    target: Path
-    body: str
-
-
 @dataclass(frozen=True, slots=True)
 class IndexEntry:
     """Single parsed row from a Markdown INDEX.md file."""
@@ -478,7 +480,7 @@ def parse_index_entries(
         return []
 
     key_prefix = "lesson" if kind == "lesson" else "card"
-    base_dir = index_path.parent
+    base_dir = index_path.parent.resolve(strict=False)
     section = ""
     entries: list[IndexEntry] = []
 
@@ -497,7 +499,11 @@ def parse_index_entries(
         tags = tuple(
             t.strip().lower() for t in (raw_tags or "").split(",") if t.strip()
         )
-        target = (base_dir / rel_target).resolve(strict=False)
+        target = (
+            (base_dir / rel_target).resolve(strict=False)
+            if (".." in rel_target or rel_target.startswith("/"))
+            else (base_dir / rel_target)
+        )
         entries.append(
             IndexEntry(
                 entry_id=entry_id.strip(),

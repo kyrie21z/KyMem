@@ -14,7 +14,7 @@ DEFAULT_RRF_WEIGHTS: Mapping[str, float] = {
     "lexical": 0.85,
 }
 DEFAULT_RRF_MIN_SCORE = 0.012
-DEFAULT_VECTOR_SOLO_MIN_SCORE = 0.58
+DEFAULT_VECTOR_SOLO_MIN_SCORE = 0.60
 DEFAULT_MMR_LAMBDA = 0.7
 DEFAULT_MMR_DUP_THRESHOLD = 0.85
 
@@ -37,6 +37,7 @@ class ChannelCandidate:
     allow_refresh: bool = False
     text_for_mmr: str = ""
     tag_hint: str = ""
+    mmr_tokens: frozenset[str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +58,7 @@ class FusedCandidate:
     inline: bool = True
     allow_refresh: bool = False
     text_for_mmr: str = ""
+    mmr_tokens: frozenset[str] | None = None
 
 
 def _build_fused_tag(
@@ -136,6 +138,7 @@ def fuse_rrf(
                     "inline": cand.inline,
                     "allow_refresh": cand.allow_refresh,
                     "text_for_mmr": cand.text_for_mmr or cand.title,
+                    "mmr_tokens": cand.mmr_tokens,
                     "tag_hint": cand.tag_hint,
                 }
             else:
@@ -152,6 +155,8 @@ def fuse_rrf(
                 slot["allow_refresh"] = bool(slot["allow_refresh"]) or cand.allow_refresh
                 if len(cand.text_for_mmr) > len(str(slot["text_for_mmr"])):
                     slot["text_for_mmr"] = cand.text_for_mmr
+                if slot["mmr_tokens"] is None and cand.mmr_tokens is not None:
+                    slot["mmr_tokens"] = cand.mmr_tokens
                 if not slot["tag_hint"] and cand.tag_hint:
                     slot["tag_hint"] = cand.tag_hint
 
@@ -167,7 +172,6 @@ def fuse_rrf(
         if (
             not exact_id
             and channels_tuple == ("vector",)
-            and not bool(slot["high_confidence"])
             and float(channel_scores.get("vector", 0.0)) < vector_solo_min_raw
         ):
             continue
@@ -201,6 +205,7 @@ def fuse_rrf(
                 inline=bool(slot["inline"]),
                 allow_refresh=bool(slot["allow_refresh"]),
                 text_for_mmr=str(slot["text_for_mmr"]),
+                mmr_tokens=slot["mmr_tokens"],  # type: ignore[arg-type]
             )
         )
 
@@ -254,7 +259,12 @@ def select_mmr(
         max_rrf = 1.0
 
     token_sets: dict[str, frozenset[str]] = {
-        c.key: frozenset(tokenize_fn(c.text_for_mmr or c.title)) for c in (*selected, *pool)
+        c.key: (
+            c.mmr_tokens
+            if c.mmr_tokens is not None
+            else frozenset(tokenize_fn(c.text_for_mmr or c.title))
+        )
+        for c in (*selected, *pool)
     }
 
     remaining = list(pool)

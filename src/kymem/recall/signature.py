@@ -6,10 +6,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 import re
+from typing import TYPE_CHECKING
 
-from kymem.config import RecallConfig
-from kymem.recall.corpus import CorpusDocument
 from kymem.recall.lexical import resolve_exact_ids
+
+if TYPE_CHECKING:
+    from kymem.config import RecallConfig
+    from kymem.recall.corpus import CorpusDocument
 
 # Shared libraries, config/script filenames, and versioned objects (e.g. libGL.so.1, config.toml)
 _FILE_OR_LIB_RE = re.compile(

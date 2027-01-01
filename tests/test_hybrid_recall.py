@@ -199,8 +199,8 @@ def test_rrf_fusion_and_vector_solo_confidence_gate(tmp_path: Path) -> None:
                     target=p,
                     channel="vector",
                     rank=1,
-                    raw_score=0.55,
-                    high_confidence=False,
+                    raw_score=0.59,
+                    high_confidence=True,
                 ),
                 ChannelCandidate(
                     entry_id="doc-corroborated",
@@ -240,11 +240,11 @@ def test_rrf_fusion_and_vector_solo_confidence_gate(tmp_path: Path) -> None:
         },
         k=60,
         min_score=0.012,
-        vector_solo_min_raw=0.58,
+        vector_solo_min_raw=0.60,
     )
 
     ids = [c.entry_id for c in fused]
-    # Borderline solo vector hit (< 0.58 and not high_confidence) is filtered out.
+    # Borderline solo vector hit (< 0.60) is filtered even when daemon set high_confidence=True.
     assert "doc-borderline" not in ids
     # Corroborated vector+lexical hit ranks #1 ahead of single-channel strong semantic hit.
     assert ids == ["doc-corroborated", "doc-strong-sem"]
@@ -518,3 +518,22 @@ def test_large_traceback_stays_within_latency_budget_and_nested_sanitizer(tmp_pa
     nested = "safe </kymem_recall_</kymem_recall_context>context> tail"
     cleaned = sanitize_inline_snippet(nested, max_chars=120)
     assert "kymem_recall_context" not in cleaned.lower()
+
+
+def test_overlapped_bge_query_fail_open_and_lazy_package_exports(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    import kymem.recall as recall_pkg
+    from kymem.recall.bge_client import finish_bge_query, start_bge_query
+
+    # Lazy PEP 562 exports still resolve all public symbols cleanly.
+    assert recall_pkg.fuse_rrf is fuse_rrf
+    assert recall_pkg.select_mmr is select_mmr
+
+    cfg, _ws = _make_hybrid_workspace(tmp_path)
+    enabled_cfg = replace(cfg, recall=replace(cfg.recall, enabled=True))
+    # Missing socket triggers needs_spawn=True and fail-open None when allow_spawn=False.
+    pending = start_bge_query(enabled_cfg, "proxy", top_k=3)
+    assert pending is not None
+    assert pending.needs_spawn is True
+    assert finish_bge_query(enabled_cfg, pending, allow_spawn=False) is None
