@@ -9,22 +9,13 @@ import json
 from pathlib import Path
 import sys
 import time
-from typing import Any, Literal, TextIO
+from typing import TYPE_CHECKING, Any, Literal, TextIO
 
 from kymem.config import KyMemConfig, load_config
-from kymem.recall.bge_client import query_bge_daemon
-from kymem.recall.corpus import CorpusDocument, load_corpus_documents
-from kymem.recall.fusion import (
-    ChannelCandidate,
-    FusedCandidate,
-    fuse_rrf,
-    select_mmr,
-)
 from kymem.recall.lexical import (
     is_system_noise,
     is_trivial_input,
     parse_index_entries,
-    search_bm25,
 )
 from kymem.recall.preview import (
     INLINE_TOTAL_MAX_CHARS,
@@ -35,7 +26,6 @@ from kymem.recall.preview import (
     load_active_state,
     load_user_profile,
 )
-from kymem.recall.signature import search_signatures
 from kymem.recall.state import (
     load_session_state,
     log_hook_event,
@@ -43,6 +33,10 @@ from kymem.recall.state import (
     save_session_state,
     scan_transcript_checkpoints,
 )
+
+if TYPE_CHECKING:
+    from kymem.recall.corpus import CorpusDocument
+    from kymem.recall.fusion import FusedCandidate
 
 ClientKind = Literal["antigravity", "codex"]
 MAX_RESULTS = 4
@@ -234,77 +228,95 @@ class RecallEngine:
         require_min_lexical_match: bool = True,
     ) -> tuple[str, list[FusedCandidate]]:
         """Run three-channel recall (signature + vector + BM25 lexical) with RRF and MMR."""
-        docs = load_corpus_documents(self.recall)
-        docs_by_key: dict[str, CorpusDocument] = {doc.key: doc for doc in docs}
-        docs_by_id: dict[str, CorpusDocument] = {doc.entry_id: doc for doc in docs}
-        pool_limit = max(6, limit * 3)
-
-        # Channel 1: exact knowledge IDs + verbatim error/code/hardware signatures.
-        sig_hits = search_signatures(query, docs, self.recall, limit=pool_limit)
-        sig_candidates: list[ChannelCandidate] = []
-        for rank, sig in enumerate(sig_hits, start=1):
-            doc = docs_by_key.get(sig.key) or docs_by_id.get(sig.entry_id)
-            sig_candidates.append(
-                ChannelCandidate(
-                    entry_id=sig.entry_id,
-                    kind=sig.kind,
-                    key=sig.key,
-                    title=sig.title,
-                    target=sig.target,
-                    channel="signature",
-                    rank=rank,
-                    raw_score=sig.score,
-                    high_confidence=True,
-                    exact_id=sig.exact_id,
-                    inline=sig.inline,
-                    allow_refresh=sig.allow_refresh,
-                    text_for_mmr=doc.mmr_text if doc is not None else f"{sig.entry_id} {sig.title}",
-                    tag_hint="exact-id" if sig.exact_id else "signature",
-                )
-            )
-
-        # Channel 2: lightweight in-memory BM25 (code identifiers + CJK 2-grams).
-        lex_hits = search_bm25(
-            query,
-            docs,
-            project_slug=project_slug,
-            limit=pool_limit,
-            require_min_match=require_min_lexical_match,
-        )
-        lex_candidates: list[ChannelCandidate] = []
-        for rank, lex in enumerate(lex_hits, start=1):
-            doc = docs_by_key.get(lex.key) or docs_by_id.get(lex.entry_id)
-            lex_candidates.append(
-                ChannelCandidate(
-                    entry_id=lex.entry_id,
-                    kind=lex.kind,
-                    key=lex.key,
-                    title=lex.title,
-                    target=lex.target,
-                    channel="lexical",
-                    rank=rank,
-                    raw_score=lex.score,
-                    high_confidence=False,
-                    exact_id=False,
-                    inline=lex.inline,
-                    allow_refresh=False,
-                    text_for_mmr=doc.mmr_text if doc is not None else f"{lex.entry_id} {lex.title}",
-                    tag_hint=lex.tag,
-                )
-            )
-
-        # Channel 3: BGE UDS semantic vector daemon.
-        bge_resp = None
-        vec_candidates: list[ChannelCandidate] = []
+        # Kick off BGE UDS query first so daemon ONNX embedding overlaps local imports + corpus/BM25.
+        pending_bge = None
+        finish_bge_query = None
         if not lexical_only and self.recall.enabled:
-            bge_resp = query_bge_daemon(
+            from kymem.recall.bge_client import finish_bge_query, start_bge_query
+
+            pending_bge = start_bge_query(
                 self.config,
                 query,
                 project_slug=project_slug,
                 top_k=max(limit * 2, 6),
-                allow_spawn=allow_spawn,
             )
 
+        try:
+            from kymem.recall.corpus import load_corpus_documents
+            from kymem.recall.fusion import ChannelCandidate, fuse_rrf, select_mmr
+            from kymem.recall.lexical import search_bm25
+            from kymem.recall.signature import search_signatures
+
+            docs = load_corpus_documents(self.recall)
+            docs_by_key: dict[str, CorpusDocument] = {doc.key: doc for doc in docs}
+            docs_by_id: dict[str, CorpusDocument] = {doc.entry_id: doc for doc in docs}
+            pool_limit = max(6, limit * 3)
+
+            # Channel 1: exact knowledge IDs + verbatim error/code/hardware signatures.
+            sig_hits = search_signatures(query, docs, self.recall, limit=pool_limit)
+            sig_candidates: list[ChannelCandidate] = []
+            for rank, sig in enumerate(sig_hits, start=1):
+                doc = docs_by_key.get(sig.key) or docs_by_id.get(sig.entry_id)
+                mmr_toks = frozenset(doc.tf.keys()) if (doc is not None and doc.tf is not None) else None
+                sig_candidates.append(
+                    ChannelCandidate(
+                        entry_id=sig.entry_id,
+                        kind=sig.kind,
+                        key=sig.key,
+                        title=sig.title,
+                        target=sig.target,
+                        channel="signature",
+                        rank=rank,
+                        raw_score=sig.score,
+                        high_confidence=True,
+                        exact_id=sig.exact_id,
+                        inline=sig.inline,
+                        allow_refresh=sig.allow_refresh,
+                        text_for_mmr=doc.mmr_text if doc is not None else f"{sig.entry_id} {sig.title}",
+                        tag_hint="exact-id" if sig.exact_id else "signature",
+                        mmr_tokens=mmr_toks,
+                    )
+                )
+
+            # Channel 2: lightweight in-memory BM25 (code identifiers + CJK 2-grams).
+            lex_hits = search_bm25(
+                query,
+                docs,
+                project_slug=project_slug,
+                limit=pool_limit,
+                require_min_match=require_min_lexical_match,
+            )
+            lex_candidates: list[ChannelCandidate] = []
+            for rank, lex in enumerate(lex_hits, start=1):
+                doc = docs_by_key.get(lex.key) or docs_by_id.get(lex.entry_id)
+                mmr_toks = frozenset(doc.tf.keys()) if (doc is not None and doc.tf is not None) else None
+                lex_candidates.append(
+                    ChannelCandidate(
+                        entry_id=lex.entry_id,
+                        kind=lex.kind,
+                        key=lex.key,
+                        title=lex.title,
+                        target=lex.target,
+                        channel="lexical",
+                        rank=rank,
+                        raw_score=lex.score,
+                        high_confidence=False,
+                        exact_id=False,
+                        inline=lex.inline,
+                        allow_refresh=False,
+                        text_for_mmr=doc.mmr_text if doc is not None else f"{lex.entry_id} {lex.title}",
+                        tag_hint=lex.tag,
+                        mmr_tokens=mmr_toks,
+                    )
+                )
+        finally:
+            bge_resp = (
+                finish_bge_query(self.config, pending_bge, allow_spawn=allow_spawn)
+                if finish_bge_query is not None
+                else None
+            )
+
+        vec_candidates: list[ChannelCandidate] = []
         if bge_resp is not None:
             for rank, raw_hit in enumerate(bge_resp.get("hits", []), start=1):
                 if not isinstance(raw_hit, dict):
@@ -318,6 +330,7 @@ class RecallEngine:
                 high_conf = bool(raw_hit.get("high_confidence", False))
                 doc = docs_by_key.get(key) or docs_by_id.get(entry_id)
                 mmr_text = doc.mmr_text if doc is not None else f"{entry_id} {title}"
+                mmr_toks = frozenset(doc.tf.keys()) if (doc is not None and doc.tf is not None) else None
                 vec_candidates.append(
                     ChannelCandidate(
                         entry_id=entry_id,
@@ -334,6 +347,7 @@ class RecallEngine:
                         allow_refresh=high_conf,
                         text_for_mmr=mmr_text,
                         tag_hint=f"bge:{score:.2f}",
+                        mmr_tokens=mmr_toks,
                     )
                 )
 

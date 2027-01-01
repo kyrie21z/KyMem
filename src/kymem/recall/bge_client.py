@@ -73,6 +73,33 @@ def truncate_query_for_bge(query: str, *, max_chars: int = 480) -> str:
     return combined[:max_chars]
 
 
+def _read_unix_json_response(client: socket.socket, deadline: float) -> dict[str, Any]:
+    buf = bytearray()
+    while len(buf) < _MAX_RESPONSE_BYTES:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Timed out reading response from recall daemon")
+        client.settimeout(remaining)
+        chunk = client.recv(min(_READ_CHUNK_BYTES, _MAX_RESPONSE_BYTES - len(buf)))
+        if not chunk:
+            break
+        buf.extend(chunk)
+        nl_idx = buf.find(b"\n")
+        if nl_idx != -1:
+            line = bytes(buf[:nl_idx]).decode("utf-8", errors="replace").strip()
+            parsed = json.loads(line)
+            if not isinstance(parsed, dict):
+                raise ValueError("Recall daemon response must be a JSON object")
+            return parsed
+
+    if not buf:
+        raise OSError("Empty response from recall daemon")
+    parsed = json.loads(bytes(buf).decode("utf-8", errors="replace").strip())
+    if not isinstance(parsed, dict):
+        raise ValueError("Recall daemon response must be a JSON object")
+    return parsed
+
+
 def send_unix_json(
     sock_path: Path,
     payload: dict[str, Any],
@@ -99,31 +126,7 @@ def send_unix_json(
             client.shutdown(socket.SHUT_WR)
         except OSError:
             pass
-
-        buf = bytearray()
-        while len(buf) < _MAX_RESPONSE_BYTES:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("Timed out reading response from recall daemon")
-            client.settimeout(remaining)
-            chunk = client.recv(min(_READ_CHUNK_BYTES, _MAX_RESPONSE_BYTES - len(buf)))
-            if not chunk:
-                break
-            buf.extend(chunk)
-            nl_idx = buf.find(b"\n")
-            if nl_idx != -1:
-                line = bytes(buf[:nl_idx]).decode("utf-8", errors="replace").strip()
-                parsed = json.loads(line)
-                if not isinstance(parsed, dict):
-                    raise ValueError("Recall daemon response must be a JSON object")
-                return parsed
-
-    if not buf:
-        raise OSError("Empty response from recall daemon")
-    parsed = json.loads(bytes(buf).decode("utf-8", errors="replace").strip())
-    if not isinstance(parsed, dict):
-        raise ValueError("Recall daemon response must be a JSON object")
-    return parsed
+        return _read_unix_json_response(client, deadline)
 
 
 def probe_unix_socket(sock_path: Path, *, timeout_s: float = 0.05) -> bool:
@@ -343,6 +346,145 @@ def query_bge_daemon(
 
     try:
         resp = send_unix_json(sock_path, payload, timeout_s=remaining)
+        if resp.get("ok") and not resp.get("degraded"):
+            return resp
+        return None
+    except (OSError, TimeoutError, ValueError, json.JSONDecodeError) as exc:
+        log_hook_event(config.recall.log_path, "bge_fail_open", reason=type(exc).__name__)
+        return None
+
+
+class _PendingBgeQuery:
+    """In-flight non-blocking UDS request allowing BGE embedding to overlap local lexical work."""
+
+    __slots__ = ("client", "deadline", "payload", "needs_spawn", "failed_reason")
+
+    def __init__(
+        self,
+        *,
+        client: socket.socket | None,
+        deadline: float,
+        payload: dict[str, Any],
+        needs_spawn: bool = False,
+        failed_reason: str | None = None,
+    ) -> None:
+        self.client = client
+        self.deadline = deadline
+        self.payload = payload
+        self.needs_spawn = needs_spawn
+        self.failed_reason = failed_reason
+
+
+def start_bge_query(
+    config: KyMemConfig,
+    query: str,
+    *,
+    project_slug: str | None = None,
+    top_k: int | None = None,
+) -> _PendingBgeQuery | None:
+    """Initiate a hot BGE UDS query so daemon embedding overlaps local corpus/BM25 work."""
+    if not config.recall.enabled:
+        return None
+
+    af_unix = getattr(socket, "AF_UNIX", None)
+    if af_unix is None:
+        return None
+
+    sock_path = config.recall_socket
+    payload = {
+        "op": "query",
+        "query": truncate_query_for_bge(query),
+        "project_slug": project_slug or "",
+        "top_k": top_k if top_k is not None else config.recall.top_k,
+    }
+    try:
+        st = os.lstat(sock_path)
+    except FileNotFoundError:
+        return _PendingBgeQuery(client=None, deadline=0.0, payload=payload, needs_spawn=True)
+    except OSError:
+        return None
+
+    if not stat.S_ISSOCK(st.st_mode):
+        log_hook_event(config.recall.log_path, "bge_fail_open", reason="not_a_socket")
+        return None
+
+    deadline = time.monotonic() + max(0.01, config.recall.hot_timeout_s)
+    encoded = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+    client = socket.socket(af_unix, socket.SOCK_STREAM)
+    try:
+        client.settimeout(max(0.01, deadline - time.monotonic()))
+        client.connect(str(sock_path))
+        client.sendall(encoded)
+        try:
+            client.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+        return _PendingBgeQuery(client=client, deadline=deadline, payload=payload)
+    except (FileNotFoundError, ConnectionRefusedError):
+        client.close()
+        return _PendingBgeQuery(client=None, deadline=0.0, payload=payload, needs_spawn=True)
+    except (OSError, TimeoutError) as exc:
+        client.close()
+        return _PendingBgeQuery(
+            client=None,
+            deadline=0.0,
+            payload=payload,
+            failed_reason=type(exc).__name__,
+        )
+
+
+def finish_bge_query(
+    config: KyMemConfig,
+    pending: _PendingBgeQuery | None,
+    *,
+    allow_spawn: bool = True,
+) -> dict[str, Any] | None:
+    """Complete an in-flight BGE UDS query with optional cold-start fallback."""
+    if pending is None:
+        return None
+
+    if pending.failed_reason is not None:
+        log_hook_event(config.recall.log_path, "bge_fail_open", reason=pending.failed_reason)
+        return None
+
+    needs_spawn = pending.needs_spawn
+    if pending.client is not None:
+        try:
+            resp = _read_unix_json_response(pending.client, pending.deadline)
+            if resp.get("ok") and not resp.get("degraded"):
+                return resp
+            log_hook_event(
+                config.recall.log_path,
+                "bge_fail_open",
+                reason=str(resp.get("error") or "degraded"),
+            )
+            return None
+        except (FileNotFoundError, ConnectionRefusedError):
+            needs_spawn = True
+        except (OSError, TimeoutError, ValueError, json.JSONDecodeError) as exc:
+            log_hook_event(config.recall.log_path, "bge_fail_open", reason=type(exc).__name__)
+            return None
+        finally:
+            try:
+                pending.client.close()
+            except OSError:
+                pass
+
+    if not needs_spawn or not allow_spawn:
+        return None
+
+    deadline = time.monotonic() + config.recall.cold_timeout_s
+    if not ensure_bge_daemon(config, deadline_s=deadline):
+        log_hook_event(config.recall.log_path, "bge_fail_open", reason="cold_start_timeout")
+        return None
+
+    remaining = deadline - time.monotonic()
+    if remaining <= 0.02:
+        log_hook_event(config.recall.log_path, "bge_fail_open", reason="cold_budget_exhausted")
+        return None
+
+    try:
+        resp = send_unix_json(config.recall_socket, pending.payload, timeout_s=remaining)
         if resp.get("ok") and not resp.get("degraded"):
             return resp
         return None

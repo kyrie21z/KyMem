@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import date
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -32,6 +31,8 @@ RECITE_SECTION_MAX_LINES = 6
 
 def compute_file_sha256(path: Path) -> str:
     """Return hex SHA-256 of a file, or empty string if unreadable."""
+    import hashlib
+
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError:

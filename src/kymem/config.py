@@ -78,7 +78,7 @@ class RecallConfig:
     rrf_weight_lexical: float = 0.85
     rrf_weight_signature: float = 1.6
     rrf_min_score: float = 0.012
-    vector_solo_min_score: float = 0.58
+    vector_solo_min_score: float = 0.60
     mmr_lambda: float = 0.7
     mmr_dup_threshold: float = 0.85
     max_snippet_chars: int = 350
@@ -867,7 +867,7 @@ def _parse_recall_config(
     vector_solo_min_score = _parse_float_env(
         env,
         ("KYMEM_RECALL_VECTOR_SOLO_MIN_SCORE",),
-        0.58 if file_vec_solo is None else file_vec_solo,
+        0.60 if file_vec_solo is None else file_vec_solo,
         minimum=0.0,
     )
     if vector_solo_min_score > 1.0:
