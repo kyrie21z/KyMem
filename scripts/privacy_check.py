@@ -123,6 +123,8 @@ def scan_directory(
         dirnames[:] = sorted(name for name in dirnames if not _should_skip_dir(name))
         base = Path(dirpath)
         for filename in sorted(filenames):
+            if filename == ".git":
+                continue
             file_path = base / filename
             if file_path.is_symlink():
                 continue

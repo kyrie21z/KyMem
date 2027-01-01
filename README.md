@@ -36,14 +36,17 @@ index = "~/.local/share/kymem/recall/index.bin"
 daemon_bin = "~/.local/share/kymem/bin/bge-recall-daemon"
 ```
 
-Run the Phase 0 inspection commands:
+Run the CLI commands:
 
 ```bash
 kymem --version
-kymem status
-kymem status --json
-kymem doctor
-kymem doctor --json
+kymem status [--json]
+kymem doctor [--json]
+kymem search "<query>" [--lexical-only] [--json]
+kymem rules install [--dry-run] [--json]
+kymem sync [run|resolve|baseline|state]
+kymem handoff <verify-registry|hash|validate-candidate|publish-handoff|rollback-handoff|update-state|lock-exec>
+kymem install [--dry-run] [--client antigravity|codex|all]
 ```
 
 ## Development and Verification
