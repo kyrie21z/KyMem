@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timezone
 import json
 import os
@@ -14,6 +14,7 @@ _SAFE_ID_RE = re.compile(r"[^A-Za-z0-9._-]+")
 MAX_STATE_FILES = 200
 MAX_INJECTED_KEYS = 100
 _COMPACTION_TYPES = frozenset({"CHECKPOINT", "compacted", "context_compacted"})
+_RESERVED_STATE_FILES = frozenset({"hybrid_corpus_cache.json", "lifecycle_stats.json"})
 
 
 def safe_conversation_id(conv_id: str) -> str:
@@ -79,7 +80,13 @@ def prune_injected_keys(injected: dict[str, int], *, limit: int = MAX_INJECTED_K
     return dict(ordered[:limit])
 
 
-def save_session_state(state_dir: Path, conv_id: str, state: dict[str, Any]) -> None:
+def save_session_state(
+    state_dir: Path,
+    conv_id: str,
+    state: dict[str, Any],
+    *,
+    reserved_files: Collection[str] = (),
+) -> None:
     """Atomically persist session state and prune oldest state files beyond MAX_STATE_FILES."""
     try:
         state_dir.mkdir(parents=True, exist_ok=True)
@@ -99,8 +106,13 @@ def save_session_state(state_dir: Path, conv_id: str, state: dict[str, Any]) -> 
             pass
         return
 
+    protected = _RESERVED_STATE_FILES | frozenset(reserved_files)
     try:
-        json_files = [p for p in state_dir.glob("*.json") if p.is_file()]
+        json_files = [
+            p
+            for p in state_dir.glob("*.json")
+            if p.is_file() and p.name not in protected
+        ]
         if len(json_files) > MAX_STATE_FILES:
             json_files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
             for stale in json_files[MAX_STATE_FILES:]:

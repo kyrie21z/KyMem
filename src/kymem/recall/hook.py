@@ -56,6 +56,7 @@ class SearchHit:
     high_confidence: bool = False
     snippet: str = ""
     channels: tuple[str, ...] = ()
+    status: str = "active"
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -183,6 +184,12 @@ class RecallEngine:
         self.config = config
         self.recall = config.recall
 
+    def _reserved_state_files(self) -> tuple[str, ...]:
+        stats_path = self.recall.lifecycle_stats_path
+        if stats_path.parent.resolve(strict=False) == self.recall.state_dir.resolve(strict=False):
+            return (stats_path.name,)
+        return ()
+
     def _lookup_index_entry(self, entry_id: str) -> _Candidate | None:
         for index_path, kind, stop_retired in (
             (self.recall.lessons_dir / "INDEX.md", "lesson", True),
@@ -202,7 +209,12 @@ class RecallEngine:
                     )
         return None
 
-    def _expand_paired_entries(self, candidates: list[_Candidate]) -> list[_Candidate]:
+    def _expand_paired_entries(
+        self,
+        candidates: list[_Candidate],
+        *,
+        archived_keys: frozenset[str] = frozenset(),
+    ) -> list[_Candidate]:
         if not self.recall.paired_entries or not candidates:
             return candidates
         present_ids = {c.entry_id for c in candidates}
@@ -212,7 +224,11 @@ class RecallEngine:
                 for item_id in group:
                     if item_id not in present_ids:
                         found = self._lookup_index_entry(item_id)
-                        if found is not None:
+                        if (
+                            found is not None
+                            and found.key not in archived_keys
+                            and found.entry_id not in archived_keys
+                        ):
                             present_ids.add(item_id)
                             additions.append(found)
         return candidates + additions
@@ -226,6 +242,7 @@ class RecallEngine:
         lexical_only: bool = False,
         allow_spawn: bool = True,
         require_min_lexical_match: bool = True,
+        include_archived: bool = False,
     ) -> tuple[str, list[FusedCandidate]]:
         """Run three-channel recall (signature + vector + BM25 lexical) with RRF and MMR."""
         # Kick off BGE UDS query first so daemon ONNX embedding overlaps local imports + corpus/BM25.
@@ -245,17 +262,62 @@ class RecallEngine:
             from kymem.recall.corpus import load_corpus_documents
             from kymem.recall.fusion import ChannelCandidate, fuse_rrf, select_mmr
             from kymem.recall.lexical import search_bm25
+            from kymem.recall.lifecycle import (
+                build_lifecycle_map,
+                load_lifecycle_store,
+                parse_frontmatter_lifecycle,
+            )
+            from kymem.recall.preview import strip_frontmatter
             from kymem.recall.signature import search_signatures
 
-            docs = load_corpus_documents(self.recall)
-            docs_by_key: dict[str, CorpusDocument] = {doc.key: doc for doc in docs}
-            docs_by_id: dict[str, CorpusDocument] = {doc.entry_id: doc for doc in docs}
+            all_docs = load_corpus_documents(self.recall, include_retired=True)
+            lifecycle_records = load_lifecycle_store(self.recall.lifecycle_stats_path)
+            lifecycle_map = build_lifecycle_map(
+                all_docs,
+                lifecycle_records,
+                stale_after_days=self.recall.stale_after_days,
+            )
+            lifecycle_status_by_key: dict[str, str] = {}
+            for key, rec in lifecycle_records.items():
+                if rec.status == "archived":
+                    lifecycle_status_by_key[key] = "archived"
+                    lifecycle_status_by_key[rec.entry_id] = "archived"
+            for doc in all_docs:
+                view = lifecycle_map[doc.key]
+                lifecycle_status_by_key[doc.key] = view.status
+                lifecycle_status_by_key[doc.entry_id] = view.status
+
+            searchable_docs = (
+                all_docs
+                if include_archived
+                else [
+                    doc
+                    for doc in all_docs
+                    if lifecycle_map[doc.key].status != "archived"
+                ]
+            )
+            docs_by_key: dict[str, CorpusDocument] = {doc.key: doc for doc in searchable_docs}
+            docs_by_id: dict[str, CorpusDocument] = {doc.entry_id: doc for doc in searchable_docs}
             pool_limit = max(6, limit * 3)
 
             # Channel 1: exact knowledge IDs + verbatim error/code/hardware signatures.
-            sig_hits = search_signatures(query, docs, self.recall, limit=pool_limit)
+            sig_hits = search_signatures(query, searchable_docs, self.recall, limit=pool_limit)
             sig_candidates: list[ChannelCandidate] = []
             for rank, sig in enumerate(sig_hits, start=1):
+                if sig.key not in lifecycle_map and sig.target.is_file():
+                    try:
+                        fm_raw, _ = strip_frontmatter(
+                            sig.target.read_text(encoding="utf-8", errors="replace")[:2048]
+                        )
+                        fm = parse_frontmatter_lifecycle(fm_raw)
+                        if fm.status in ("active", "stale", "archived"):
+                            lifecycle_status_by_key[sig.key] = fm.status
+                            lifecycle_status_by_key[sig.entry_id] = fm.status
+                        elif fm.superseded_by:
+                            lifecycle_status_by_key[sig.key] = "archived"
+                            lifecycle_status_by_key[sig.entry_id] = "archived"
+                    except OSError:
+                        pass
                 doc = docs_by_key.get(sig.key) or docs_by_id.get(sig.entry_id)
                 mmr_toks = frozenset(doc.tf.keys()) if (doc is not None and doc.tf is not None) else None
                 sig_candidates.append(
@@ -281,7 +343,7 @@ class RecallEngine:
             # Channel 2: lightweight in-memory BM25 (code identifiers + CJK 2-grams).
             lex_hits = search_bm25(
                 query,
-                docs,
+                searchable_docs,
                 project_slug=project_slug,
                 limit=pool_limit,
                 require_min_match=require_min_lexical_match,
@@ -365,6 +427,9 @@ class RecallEngine:
             },
             min_score=self.recall.rrf_min_score,
             vector_solo_min_raw=self.recall.vector_solo_min_score,
+            lifecycle_status_by_key=lifecycle_status_by_key,
+            stale_decay=self.recall.stale_decay,
+            include_archived=include_archived,
         )
         selected = select_mmr(
             fused,
@@ -403,6 +468,8 @@ class RecallEngine:
         lexical_only: bool = False,
         allow_spawn: bool = True,
         apply_skip_filter: bool = False,
+        include_archived: bool = False,
+        record_telemetry: bool = True,
     ) -> SearchResponse:
         """Run unified three-channel hybrid recall with RRF fusion and MMR deduplication."""
         started = time.perf_counter()
@@ -427,6 +494,7 @@ class RecallEngine:
             lexical_only=lexical_only,
             allow_spawn=allow_spawn,
             require_min_lexical_match=True,
+            include_archived=include_archived,
         )
 
         results: list[SearchHit] = []
@@ -450,7 +518,17 @@ class RecallEngine:
                     high_confidence=item.high_confidence,
                     snippet=snippet,
                     channels=item.channels,
+                    status=item.lifecycle_status,
                 )
+            )
+
+        if record_telemetry and results:
+            from kymem.recall.lifecycle import record_lifecycle_hits
+
+            record_lifecycle_hits(
+                self.recall.lifecycle_stats_path,
+                [(hit.key, hit.entry_id, hit.kind) for hit in results],
+                stale_after_days=self.recall.stale_after_days,
             )
 
         latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
@@ -511,7 +589,12 @@ class RecallEngine:
             state["last_transcript_offset"] = offset
             state["last_checkpoint_count"] = ckpts
 
-        save_session_state(self.recall.state_dir, conv_id, state)
+        save_session_state(
+            self.recall.state_dir,
+            conv_id,
+            state,
+            reserved_files=self._reserved_state_files(),
+        )
         log_hook_event(
             self.recall.log_path,
             "session_start",
@@ -660,7 +743,12 @@ class RecallEngine:
         elif is_new_user_turn:
             state["last_input_hash"] = input_hash
 
-        save_session_state(self.recall.state_dir, conv_id, state)
+        save_session_state(
+            self.recall.state_dir,
+            conv_id,
+            state,
+            reserved_files=self._reserved_state_files(),
+        )
         if not messages:
             return {}
         return format_hook_output(client, event, "\n\n".join(messages))
@@ -699,10 +787,29 @@ class RecallEngine:
             for item in fused_hits
         ]
 
+        archived_keys: set[str] = set()
+        if self.recall.paired_entries:
+            from kymem.recall.corpus import load_corpus_documents
+            from kymem.recall.lifecycle import build_lifecycle_map, load_lifecycle_store
+
+            paired_docs = load_corpus_documents(self.recall, include_retired=True)
+            paired_records = load_lifecycle_store(self.recall.lifecycle_stats_path)
+            paired_map = build_lifecycle_map(
+                paired_docs,
+                paired_records,
+                stale_after_days=self.recall.stale_after_days,
+            )
+            for doc in paired_docs:
+                if paired_map[doc.key].status == "archived":
+                    archived_keys.add(doc.key)
+                    archived_keys.add(doc.entry_id)
+
         candidates: list[_Candidate] = []
         seen_keys: set[str] = set()
         seen_ids: set[str] = set()
-        for cand in self._expand_paired_entries(raw_candidates):
+        for cand in self._expand_paired_entries(
+            raw_candidates, archived_keys=frozenset(archived_keys)
+        ):
             entry_id = cand.key.split(":", 1)[1] if ":" in cand.key else cand.entry_id
             if cand.key in seen_keys or entry_id in seen_ids:
                 continue
@@ -782,6 +889,19 @@ class RecallEngine:
 
         state["injected_keys"] = injected_keys
         state["refreshed_keys"] = sorted(refreshed_keys)
+        telemetry_hits = [
+            (cand.key, cand.entry_id, cand.kind)
+            for cand in selected
+            if cand.kind != "guard"
+        ]
+        if telemetry_hits:
+            from kymem.recall.lifecycle import record_lifecycle_hits
+
+            record_lifecycle_hits(
+                self.recall.lifecycle_stats_path,
+                telemetry_hits,
+                stale_after_days=self.recall.stale_after_days,
+            )
         log_hook_event(
             self.recall.log_path,
             "pre_invocation",

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kymem.recall.lexical import IndexEntry, build_doc_bm25_fields, parse_index_entries
+from kymem.recall.lifecycle import parse_frontmatter_lifecycle
 from kymem.recall.preview import strip_frontmatter
 
 if TYPE_CHECKING:
@@ -17,12 +18,12 @@ if TYPE_CHECKING:
 
 DEFAULT_MAX_BODY_CHARS = 900
 _CACHE_FILENAME = "hybrid_corpus_cache.json"
-_CACHE_VERSION = 4
+_CACHE_VERSION = 5
 
 
 @dataclass(frozen=True, slots=True)
 class CorpusDocument:
-    """In-memory representation of one active Markdown knowledge entry."""
+    """In-memory representation of one Markdown knowledge entry."""
 
     entry_id: str
     kind: str
@@ -36,6 +37,12 @@ class CorpusDocument:
     doc_len: float = 0.0
     meta_terms: frozenset[str] | None = None
     tag_terms: frozenset[str] | None = None
+    fm_status: str = ""
+    superseded_by: str = ""
+    deprecated_reason: str = ""
+    fm_updated_at: str = ""
+    index_retired: bool = False
+    mtime_epoch: float = 0.0
 
     @property
     def mmr_text(self) -> str:
@@ -72,6 +79,10 @@ def _load_body_cache(cache_path: Path) -> dict[str, dict[str, Any]]:
         and isinstance(v.get("doc_len"), (int, float))
         and isinstance(v.get("meta_terms"), list)
         and isinstance(v.get("tag_terms"), list)
+        and isinstance(v.get("fm_status"), str)
+        and isinstance(v.get("superseded_by"), str)
+        and isinstance(v.get("deprecated_reason"), str)
+        and isinstance(v.get("fm_updated_at"), str)
     }
 
 
@@ -89,15 +100,23 @@ def _save_body_cache(cache_path: Path, entries: dict[str, dict[str, Any]]) -> No
         return
 
 
-def _read_body_excerpt(path: Path, *, max_body_chars: int) -> str:
+def _read_body_and_frontmatter(
+    path: Path, *, max_body_chars: int
+) -> tuple[str, str, str, str, str]:
     try:
         raw = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return ""
-    _, body = strip_frontmatter(raw)
-    if len(body) <= max_body_chars:
-        return body
-    return body[:max_body_chars]
+        return "", "", "", "", ""
+    fm_raw, body = strip_frontmatter(raw)
+    fm = parse_frontmatter_lifecycle(fm_raw)
+    excerpt = body if len(body) <= max_body_chars else body[:max_body_chars]
+    return (
+        excerpt,
+        fm.status or "",
+        fm.superseded_by,
+        fm.deprecated_reason,
+        fm.updated_at,
+    )
 
 
 def _load_entries_with_bodies(
@@ -107,7 +126,7 @@ def _load_entries_with_bodies(
     max_body_chars: int,
 ) -> list[CorpusDocument]:
     cached = _load_body_cache(cache_path) if cache_path is not None else {}
-    updated_cache: dict[str, dict[str, Any]] = {}
+    updated_cache: dict[str, dict[str, Any]] = dict(cached)
     dirty = False
     docs: list[CorpusDocument] = []
 
@@ -118,9 +137,11 @@ def _load_entries_with_bodies(
             st = entry.target.stat()
             mtime_ns = st.st_mtime_ns
             size = st.st_size
+            mtime_epoch = float(st.st_mtime)
         except OSError:
             mtime_ns = -1
             size = -1
+            mtime_epoch = 0.0
 
         hit = cached.get(cache_key)
         if (
@@ -134,13 +155,28 @@ def _load_entries_with_bodies(
             doc_len = float(hit["doc_len"])
             meta_terms = frozenset(hit["meta_terms"])
             tag_terms = frozenset(hit["tag_terms"])
+            fm_status = hit["fm_status"]
+            superseded_by = hit["superseded_by"]
+            deprecated_reason = hit["deprecated_reason"]
+            fm_updated_at = hit["fm_updated_at"]
             updated_cache[cache_key] = hit
         else:
-            body = (
-                _read_body_excerpt(entry.target, max_body_chars=max_body_chars)
-                if mtime_ns >= 0
-                else ""
-            )
+            if mtime_ns >= 0:
+                (
+                    body,
+                    fm_status,
+                    superseded_by,
+                    deprecated_reason,
+                    fm_updated_at,
+                ) = _read_body_and_frontmatter(
+                    entry.target, max_body_chars=max_body_chars
+                )
+            else:
+                body = ""
+                fm_status = ""
+                superseded_by = ""
+                deprecated_reason = ""
+                fm_updated_at = ""
             tf, doc_len, meta_terms_set, tag_terms_set = build_doc_bm25_fields(
                 entry_id=entry.entry_id,
                 title=entry.title,
@@ -159,6 +195,10 @@ def _load_entries_with_bodies(
                 "doc_len": doc_len,
                 "meta_terms": list(meta_terms),
                 "tag_terms": list(tag_terms),
+                "fm_status": fm_status,
+                "superseded_by": superseded_by,
+                "deprecated_reason": deprecated_reason,
+                "fm_updated_at": fm_updated_at,
             }
             dirty = True
 
@@ -176,10 +216,16 @@ def _load_entries_with_bodies(
                 doc_len=doc_len,
                 meta_terms=meta_terms,
                 tag_terms=tag_terms,
+                fm_status=fm_status,
+                superseded_by=superseded_by,
+                deprecated_reason=deprecated_reason,
+                fm_updated_at=fm_updated_at,
+                index_retired=entry.retired,
+                mtime_epoch=mtime_epoch,
             )
         )
 
-    if cache_path is not None and (dirty or set(updated_cache) != set(cached)):
+    if cache_path is not None and dirty:
         _save_body_cache(cache_path, updated_cache)
 
     return docs
@@ -190,14 +236,15 @@ def load_corpus_documents(
     *,
     max_body_chars: int = DEFAULT_MAX_BODY_CHARS,
     use_cache: bool = True,
+    include_retired: bool = False,
 ) -> list[CorpusDocument]:
-    """Load active lessons (stopping at Retired) and reference cards as corpus documents."""
+    """Load lessons and reference cards as corpus documents."""
     entries: list[IndexEntry] = []
     entries.extend(
         parse_index_entries(
             recall_cfg.lessons_dir / "INDEX.md",
             kind="lesson",
-            stop_at_retired=True,
+            stop_at_retired=not include_retired,
         )
     )
     entries.extend(
