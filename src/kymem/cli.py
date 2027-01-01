@@ -11,18 +11,12 @@ from typing import Any
 
 from kymem import __version__
 from kymem.config import ConfigError, KyMemConfig, load_config
-from kymem.handoff import EXIT_VALIDATION, HandoffEngine
-from kymem.install import InstallReport, install_client_hooks
-from kymem.probe import DoctorReport, StatusReport, collect_status, run_doctor
-from kymem.recall import RecallEngine, SearchResponse, run_hook_stdin
-from kymem.rules import install_rules
-from kymem.sync import (
-    PeerSyncEngine,
-    SyncError,
-    check_freshness,
-    collect_current_state,
-    format_current_state_markdown,
-)
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from kymem.install import InstallReport
+    from kymem.probe import DoctorReport, StatusReport
+    from kymem.recall import SearchResponse
 
 
 def _add_config_option(parser: argparse.ArgumentParser) -> None:
@@ -89,6 +83,30 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Do not auto-start the BGE daemon if stopped.",
     )
     search_parser.add_argument("--json", action="store_true", help="Emit search hits as JSON.")
+
+    # eval
+    eval_parser = subparsers.add_parser(
+        "eval",
+        help="Run the standardized offline/hybrid recall evaluation benchmark.",
+    )
+    _add_config_option(eval_parser)
+    eval_parser.add_argument(
+        "--dataset",
+        default=None,
+        help="Optional path to a benchmark JSON dataset (defaults to bundled eval/benchmark_dataset.json).",
+    )
+    eval_parser.add_argument(
+        "--mode",
+        choices=("auto", "offline", "hybrid"),
+        default="auto",
+        help="Evaluation mode: auto (default), offline (zero BGE), or hybrid (require live BGE).",
+    )
+    eval_parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="Shortcut for --mode offline.",
+    )
+    eval_parser.add_argument("--json", action="store_true", help="Emit eval report as JSON.")
 
     # hook
     hook_parser = subparsers.add_parser(
@@ -304,6 +322,14 @@ def _format_install(report: InstallReport) -> str:
 
 
 def _handle_sync(args: argparse.Namespace, config: KyMemConfig) -> int:
+    from kymem.sync import (
+        PeerSyncEngine,
+        SyncError,
+        check_freshness,
+        collect_current_state,
+        format_current_state_markdown,
+    )
+
     sub = getattr(args, "sync_command", None) or "run"
     if sub == "state":
         if args.check:
@@ -346,6 +372,8 @@ def _handle_sync(args: argparse.Namespace, config: KyMemConfig) -> int:
 
 
 def _handle_handoff(args: argparse.Namespace, config: KyMemConfig) -> int:
+    from kymem.handoff import EXIT_VALIDATION, HandoffEngine
+
     sub = getattr(args, "handoff_command", None)
     engine = HandoffEngine(config.handoff)
     if sub == "verify-registry":
@@ -408,6 +436,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "hook" and getattr(args, "hook_command", None) == "recall":
+        from kymem.recall.hook import run_hook_stdin
+
         return run_hook_stdin(config_path=args.config)
 
     as_json = bool(getattr(args, "json", False))
@@ -421,6 +451,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     if args.command == "status":
+        from kymem.probe import collect_status
+
         report = collect_status(config)
         if as_json:
             print(json.dumps(report.to_dict(), indent=2))
@@ -429,6 +461,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "doctor":
+        from kymem.probe import run_doctor
+
         report = run_doctor(config)
         if as_json:
             print(json.dumps(report.to_dict(), indent=2))
@@ -437,6 +471,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if report.ok else 1
 
     if args.command == "search":
+        from kymem.recall.hook import RecallEngine
+
         engine = RecallEngine(config)
         resp = engine.search(
             args.query,
@@ -451,14 +487,49 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(_format_search(resp))
         return 0
 
+    if args.command == "eval":
+        from kymem.recall.eval import format_eval_report, run_eval
+
+        eval_mode = "offline" if bool(args.offline) else args.mode
+        try:
+            report = run_eval(
+                config,
+                dataset_path=args.dataset,
+                mode=eval_mode,
+            )
+        except (FileNotFoundError, ValueError) as exc:
+            if as_json:
+                print(json.dumps({"error": str(exc)}), file=sys.stderr)
+            else:
+                print(f"kymem eval: {exc}", file=sys.stderr)
+            return 2
+
+        if eval_mode == "hybrid" and not report.bge_available:
+            if as_json:
+                print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
+            else:
+                print(format_eval_report(report))
+                print(f"\nkymem eval: hybrid mode unavailable ({report.bge_note})", file=sys.stderr)
+            return 1
+
+        if as_json:
+            print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
+        else:
+            print(format_eval_report(report))
+        return 0
+
     if args.command == "hook":
         if getattr(args, "hook_command", None) == "recall":
+            from kymem.recall.hook import run_hook_stdin
+
             return run_hook_stdin(config)
         parser.parse_args(["hook", "--help"])
         return 0
 
     if args.command == "rules":
         if getattr(args, "rules_command", None) == "install":
+            from kymem.rules import install_rules
+
             try:
                 report = install_rules(config.rules, dry_run=bool(args.dry_run))
             except ValueError as exc:
@@ -486,6 +557,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _handle_handoff(args, config)
 
     if args.command == "install":
+        from kymem.install import install_client_hooks
+
         report = install_client_hooks(
             config,
             client=args.client,
